@@ -1,6 +1,8 @@
 ![VCALL](Assets/banner.svg)
 
-[English](README.md) · Mac 0.10.0 测试版
+[English](README.md) · **[下载 Apple Silicon 版 · 0.10.0 beta（DMG）](https://github.com/themysteryboy/VCALL/releases/download/v0.10.0-beta/VCALL-0.10.0-beta-arm64.dmg)** · [发布说明和校验值](https://github.com/themysteryboy/VCALL/releases/tag/v0.10.0-beta)
+
+打开 DMG，将 VCALL 拖入「应用程序」，再从那里启动。测试版使用临时签名，未经 Apple 公证。如果 macOS 阻止打开，请保持系统安全保护开启，改用[源码构建](#安装)。
 
 直接说 **Hey Chat**，让 Mac 上已运行的官方 ChatGPT 打开 Voice。待机关键词识别在本地运行，通话和用量由 ChatGPT 管理。无需 API 密钥。
 
@@ -8,7 +10,7 @@
 
 ## 安装
 
-完整功能面向 Apple Silicon、macOS 27.3 和包含限定授权接口的对应 SDK。需要 Swift 6、Python 3。首次构建从上游下载并校验依赖。解压源码后，在根目录执行以下命令。
+完整功能面向 Apple Silicon、macOS 27.3。仅源码构建需要对应 SDK、Swift 6 和 Python 3。首次构建从上游下载并校验依赖。解压源码后，在根目录执行以下命令。
 
 ```sh
 ./Tools/verify.sh

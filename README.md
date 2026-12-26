@@ -2,15 +2,17 @@
 
 [简体中文](README.zh-CN.md) · [Privacy](PRIVACY.md) · [Benchmarks](PERFORMANCE.md) · [Release notes](CHANGELOG.md)
 
-**0.10.0 beta · Mac · Build from source**
+**[Download for Apple Silicon · 0.10.0 beta (DMG)](https://github.com/themysteryboy/VCALL/releases/download/v0.10.0-beta/VCALL-0.10.0-beta-arm64.dmg)** · [Release notes & SHA-256](https://github.com/themysteryboy/VCALL/releases/tag/v0.10.0-beta)
+
+Open the DMG, drag VCALL to Applications, then launch it from there. This beta uses an ad hoc signature and has no Apple notarization. If macOS blocks it, keep protections enabled and [build from source](#install).
 
 Say **Hey Chat** to start a voice conversation in the official ChatGPT desktop app. VCALL listens locally on a microphone you choose, stops its own capture during a call and resumes after ChatGPT appears idle. No API key, browser or separate voice service. ChatGPT account access and usage limits still apply.
 
 <img src="Assets/tour.gif" width="352" alt="Setup and microphone settings in VCALL">
 
-## Before you build
+## Before you start
 
-- Full Voice triggering targets Apple Silicon, macOS 27.3 and the matching SDK with Swift 6. Python 3 is needed for model preparation. Other configurations are unverified.
+- Full Voice triggering targets Apple Silicon, macOS 27.3. Only source builds require the matching SDK, Swift 6 and Python 3. Other configurations are unverified.
 - Open the official ChatGPT app. Check that **Control–Shift–V** starts Voice and end the test call. Keep the main window restored. VCALL cannot validate your shortcut mapping.
 - This is an independent project. ChatGPT UI changes may affect detection. There is no official call-state integration.
 
