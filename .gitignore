@@ -1,0 +1,8 @@
+.build/
+.swiftpm/
+.DS_Store
+Delivery/
+Docs/
+.env*
+*.p12
+*.mobileprovision

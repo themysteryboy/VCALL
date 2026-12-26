@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIconFile</key><string>VCALL</string>
+<key>CFBundleName</key><string>VCALL</string>
+<key>CFBundleDisplayName</key><string>VCALL</string>
+<key>CFBundleExecutable</key><string>VCALL</string>
+<key>CFBundleIdentifier</key><string>local.vcall.publicbeta</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>16</string>
+<key>CFBundleShortVersionString</key><string>0.10.0</string>
+<key>LSMinimumSystemVersion</key><string>14.2</string>
+<key>LSUIElement</key><true/>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSMicrophoneUsageDescription</key><string>VCALL detects your wake phrase locally. Standby audio is never saved or uploaded. ChatGPT handles live calls.</string>
+</dict></plist>

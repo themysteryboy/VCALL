@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="300" viewBox="0 0 1120 300">
+<rect width="1120" height="300" rx="32" fill="#101e2c"/>
+<g fill="none" stroke="#39e2d2" stroke-width="15" stroke-linecap="round"><path d="M82 136v28m29-52v76m29-98v120m29-90v60m29-74v88m29-68v48m29-36v24"/></g>
+<g font-family="Helvetica,Arial,sans-serif"><text x="325" y="102" fill="#61e6dd" font-size="24" letter-spacing="5">VCALL  /  MACOS BETA</text><text x="320" y="184" fill="white" font-size="72" font-weight="bold">Hey Chat</text><text x="325" y="231" fill="#cbd8e5" font-size="26">Local wake words for ChatGPT Voice.</text></g></svg>

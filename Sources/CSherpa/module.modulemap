@@ -1,0 +1,4 @@
+module CSherpa [system] {
+    header "../../.build/kws/c-api.h"
+    export *
+}
