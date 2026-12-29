@@ -5,7 +5,7 @@ import CoreAudio
 extension StandbyInput {
     static func connected() -> [Self] {
         AVCaptureDevice.DiscoverySession(deviceTypes: [.microphone, .external],
-            mediaType: .audio, position: .unspecified).devices.filter(\.isConnected).map { device in
+            mediaType: .audio, position: .unspecified).devices.filter { $0.isConnected && $0.uniqueID != "local.vcall.voice.stream.v1" && !$0.uniqueID.hasPrefix("local.vcall.taplab.") }.map { device in
             let kind: Kind
             switch UInt32(bitPattern: device.transportType) {
             case kAudioDeviceTransportTypeBuiltIn: kind = .builtIn
@@ -21,8 +21,11 @@ extension StandbyInput {
 
 // AVFoundation calls and decoder state are confined to this input's serial queue.
 final class StandbyCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
-    enum Event: Sendable { case samples(Int32, Int), hit(Double), failure(String) }
+    enum Event: Sendable { case utterance([Float]), samples(Int32, Int), hit(Double), failure(String) }
     let input: StandbyInput
+    private let relay: VoiceStream?
+    private var buffer: FirstTurn?
+    private var collecting = false
     private let queue = DispatchQueue(label: "local.vcall.standby", qos: .userInitiated)
     private let notify: @Sendable (Event) -> Void
     private var session: AVCaptureSession?
@@ -31,7 +34,9 @@ final class StandbyCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelega
     private var lastReport = 0.0
     private var finished = false
 
-    init(_ input: StandbyInput, notify: @escaping @Sendable (Event) -> Void) {
+    init(_ input: StandbyInput, continuous: Bool = false, relay: VoiceStream? = nil, notify: @escaping @Sendable (Event) -> Void) {
+        self.relay = relay
+        buffer = continuous ? FirstTurn() : nil
         self.input = input
         self.notify = notify
         released.enter()
@@ -78,6 +83,7 @@ final class StandbyCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelega
     private func finish(_ result: Event?) {
         guard !finished else { return }
         finished = true
+        buffer?.stop()
         // Ask the coordinator to stop the other input immediately. It waits for
         // every session to release the mic, but not for ONNX destruction.
         if let result, case .hit = result { notify(result) }
@@ -90,7 +96,7 @@ final class StandbyCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelega
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
-        guard !finished, let decoder else { return }
+        guard !finished, decoder != nil || collecting else { return }
         guard let desc = sample.formatDescription,
               let f = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee,
               f.mFormatID == kAudioFormatLinearPCM, f.mSampleRate >= 8000,
@@ -100,6 +106,19 @@ final class StandbyCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelega
         let frames = sample.numSamples
         guard frames > 0 else { return }
         let rate = Int32(f.mSampleRate)
+        guard (buffer == nil && relay == nil) || rate == 16000 else { return finish(.failure("连续模式需要 16 kHz")) }
+        func process(_ pcm: UnsafeBufferPointer<Float>) -> Bool {
+            let hit = decoder?.accept(pcm, rate: rate) ?? false
+            if let relay {
+                if !relay.feed(pcm, hit: hit, lookback: decoder?.lookback) {
+                    finish(.failure("首句定位失败或连续语音缓冲已满"))
+                }
+                return hit
+            }
+            buffer?.append(pcm)
+            if hit, buffer?.trigger(lookback: decoder?.lookback ?? 0) == false { buffer?.stop() }
+            return hit
+        }
         let matched: Bool? = try? sample.withAudioBufferList { list, _ -> Bool? in
             guard let first = list.first, let data = first.mData,
                   Int(first.mDataByteSize) >= frames * Int(f.mBytesPerFrame) else { return nil }
@@ -107,20 +126,32 @@ final class StandbyCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelega
             if f.mFormatFlags & kAudioFormatFlagIsFloat != 0, f.mBitsPerChannel == 32, step >= 4 {
                 if step == 4, Int(bitPattern: data).isMultiple(of: MemoryLayout<Float>.alignment) {
                     let raw = UnsafeRawBufferPointer(start: data, count: frames * 4)
-                    return decoder.accept(raw.bindMemory(to: Float.self), rate: rate)
+                    return process(raw.bindMemory(to: Float.self))
                 }
                 let values = (0..<frames).map { data.loadUnaligned(fromByteOffset: $0 * step, as: Float.self) }
-                return values.withUnsafeBufferPointer { decoder.accept($0, rate: rate) }
+                return values.withUnsafeBufferPointer(process)
             }
             if f.mFormatFlags & kAudioFormatFlagIsSignedInteger != 0, f.mBitsPerChannel == 16, step >= 2 {
                 let values = (0..<frames).map { Float(data.loadUnaligned(fromByteOffset: $0 * step, as: Int16.self)) / 32768 }
-                return values.withUnsafeBufferPointer { decoder.accept($0, rate: rate) }
+                return values.withUnsafeBufferPointer(process)
             }
             return nil
         }
         guard let matched else { return finish(.failure("不支持的麦克风格式")) }
+        guard !finished else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        if matched { return finish(.hit(now)) }
+        if buffer?.stage == .stopped { return finish(.failure("连续语音缓冲失败")) }
+        if matched {
+            guard buffer != nil || relay != nil else { return finish(.hit(now)) }
+            collecting = true
+            notify(.hit(now))
+            decoder = nil
+        }
+        if buffer?.ended == true, let audio = buffer?.take() {
+            finish(nil)
+            notify(.utterance(audio))
+            return
+        }
         if now - lastReport >= 1.5 {
             lastReport = now
             notify(.samples(rate, frames))

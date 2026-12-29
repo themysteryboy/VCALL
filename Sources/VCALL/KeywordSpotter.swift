@@ -19,6 +19,7 @@ extension WakePhrase {
 
 // This object and both native handles are confined to one decoder task.
 final class KeywordSpotter {
+    private(set) var onset: Int?
     private let model: OpaquePointer
     private var stream: OpaquePointer
 
@@ -76,7 +77,15 @@ final class KeywordSpotter {
             SherpaOnnxDecodeKeywordStream(model, stream)
             if let result = SherpaOnnxGetKeywordResult(model, stream) {
                 defer { SherpaOnnxDestroyKeywordResult(result) }
-                if let word = result.pointee.keyword, word.pointee != 0 { return true }
+                if let word = result.pointee.keyword, word.pointee != 0 {
+                    let match = result.pointee
+                    onset = nil
+                    if match.count > 0, let stamp = match.timestamps?.pointee {
+                        let time = match.start_time + stamp
+                        if time.isFinite, (0...86400).contains(time) { onset = Int(time * 16000) }
+                    }
+                    return true
+                }
             }
         }
         return false

@@ -23,10 +23,12 @@ struct Target: Equatable, Sendable {
 }
 
 struct Snapshot: Sendable, Equatable {
+    var otherInput: Bool?
     var audioProcesses: Int?
     var panel: Bool?
     var input: Bool?
     var output: Bool?
+    var conflictingRoute = false
     var inputName = "—"
     var outputName = "—"
     var hasInput = false
@@ -38,36 +40,52 @@ struct Snapshot: Sendable, Equatable {
     }
 
     // Only read window metadata and Core Audio properties. Never open an audio stream.
-    static func read(_ target: Target?) -> Snapshot {
+    static func read(_ target: Target?, checkOthers: Bool = false, details: Bool = true) -> Snapshot {
         var result = Snapshot()
         let system = AudioObjectID(kAudioObjectSystemObject)
         let mic = HAL.ids(system, kAudioHardwarePropertyDefaultInputDevice)?.first ?? 0
         let speaker = HAL.ids(system, kAudioHardwarePropertyDefaultOutputDevice)?.first ?? 0
         result.hasInput = mic != 0
         result.hasOutput = speaker != 0
-        result.inputName = HAL.name(mic)
-        result.outputName = HAL.name(speaker)
-        guard let target else { return result }
-        if let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+        if details {
+            result.inputName = HAL.name(mic)
+            result.outputName = HAL.name(speaker)
+        }
+        if let target, let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
                                                      kCGNullWindowID) as? [[String: Any]] {
             let levels = windows.filter { $0[kCGWindowOwnerPID as String] as? Int32 == target.pid }
                 .compactMap { $0[kCGWindowLayer as String] as? Int }
             result.panel = CallGate.hasPanel(levels)
         }
 
+        guard target != nil || checkOthers else { return result }
         guard let processes = HAL.ids(system, kAudioHardwarePropertyProcessObjectList) else { return result }
-        let owned = processes.filter { id in
-            guard let pid = HAL.ids(id, kAudioProcessPropertyPID)?.first else { return false }
-            return target.contains(pid)
+        var owned: [UInt32] = []
+        var scan = MicGuard.Scan()
+        let mine = UInt32(getpid())
+        for id in processes {
+            let pid = HAL.ids(id, kAudioProcessPropertyPID)?.first
+            let chat = pid.flatMap { target?.contains($0) } ?? false
+            if chat { owned.append(id) }
+            if checkOthers {
+                scan.add(isSelf: pid == mine, isChatGPT: chat,
+                         runningInput: HAL.ids(id, kAudioProcessPropertyIsRunningInput)?.first)
+            }
         }
+        if checkOthers && !processes.isEmpty { result.otherInput = scan.activity }
         result.audioProcesses = owned.count
         guard !owned.isEmpty else { return result }
-        let input = HAL.route(owned, input: true)
-        let output = HAL.route(owned, input: false)
+        let input = HAL.activity(owned, input: true)
         result.input = input.active
-        result.output = output.active
-        if input.active == true { result.inputName = input.name }
-        if output.active == true { result.outputName = output.name }
+        if checkOthers {
+            result.conflictingRoute = input.devices.contains { HAL.uid($0) != "local.vcall.voice.stream.v1" }
+        }
+        if details {
+            let output = HAL.route(owned, input: false)
+            result.output = output.active
+            if input.active == true { result.inputName = HAL.describe(input.devices) }
+            if output.active == true { result.outputName = output.name }
+        }
         return result
     }
 }
@@ -85,9 +103,11 @@ private enum HAL {
         return Array(data.prefix(Int(bytes / 4)))
     }
 
-    static func name(_ id: UInt32) -> String {
+    static func uid(_ id: UInt32) -> String { string(id, kAudioDevicePropertyDeviceUID) }
+    static func name(_ id: UInt32) -> String { string(id, kAudioObjectPropertyName) }
+    private static func string(_ id: UInt32, _ key: UInt32) -> String {
         guard id != 0 else { return "未连接" }
-        var address = AudioObjectPropertyAddress(mSelector: kAudioObjectPropertyName,
+        var address = AudioObjectPropertyAddress(mSelector: key,
                                                  mScope: kAudioObjectPropertyScopeGlobal, mElement: 0)
         var ref: Unmanaged<CFString>?
         var size = UInt32(MemoryLayout.size(ofValue: ref))
@@ -97,6 +117,16 @@ private enum HAL {
     }
 
     static func route(_ processes: [UInt32], input: Bool) -> (active: Bool?, name: String) {
+        let status = activity(processes, input: input)
+        return (status.active, describe(status.devices))
+    }
+
+    static func describe(_ devices: Set<UInt32>) -> String {
+        let names = devices.sorted().map(name).joined(separator: "、")
+        return names.isEmpty ? "正在确认设备" : names
+    }
+
+    static func activity(_ processes: [UInt32], input: Bool) -> (active: Bool?, devices: Set<UInt32>) {
         let property = input ? kAudioProcessPropertyIsRunningInput : kAudioProcessPropertyIsRunningOutput
         let scope = input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput
         var active = false
@@ -108,8 +138,7 @@ private enum HAL {
             active = true
             devices.formUnion(ids(p, kAudioProcessPropertyDevices, scope) ?? [])
         }
-        let names = devices.sorted().map(name).joined(separator: "、")
-        return (active ? true : (incomplete ? nil : false), names.isEmpty ? "正在确认设备" : names)
+        return (active ? true : (incomplete ? nil : false), devices)
     }
 }
 

@@ -7,11 +7,28 @@ import AVFoundation
 
 @MainActor @Observable
 final class Controller {
-    var page = 0
+    @ObservationIgnored var refreshRequested: (() -> Void)?
+    var page = 0 {
+        didSet { if page == 2 { refreshRequested?() } }
+    }
     var draft = ""
     let wake = WakeListener()
     private(set) var rest = RestState()
-    var suspended: Bool { rest.blocked }
+    let sounds = CuePlayer()
+    private(set) var micGuard = MicGuard()
+    var avoidBusyMic = UserDefaults.standard.bool(forKey: "avoidBusyMic") {
+        didSet {
+            UserDefaults.standard.set(avoidBusyMic, forKey: "avoidBusyMic")
+            epoch += 1
+            if avoidBusyMic {
+                wake.stop()
+                micGuard.observe(nil, at: now)
+            } else {
+                micGuard = MicGuard()
+            }
+        }
+    }
+    var suspended: Bool { rest.blocked || (avoidBusyMic && micGuard.blocked) }
     private(set) var login = SMAppService.mainApp.status
     private(set) var loginFailed = false
     var remember = UserDefaults.standard.bool(forKey: "restore") {
@@ -38,13 +55,15 @@ final class Controller {
     }
 
     func saveMode() {
-        UserDefaults.standard.set(remember ? wake.mode.rawValue : WakeMode.off.rawValue, forKey: "lastMode")
+        UserDefaults.standard.set(remember && !wake.continuous && !wake.relayEnabled ? wake.mode.rawValue : WakeMode.off.rawValue, forKey: "lastMode")
     }
 
     func change(_ mode: WakeMode) {
         if rest.until != nil { pause(nil) }
+        sounds.stop()
         wake.setMode(mode)
         saveMode()
+        refreshRequested?()
     }
 
     func restore() {
@@ -69,12 +88,17 @@ final class Controller {
 
     private func invalidate() {
         epoch += 1
+        sounds.stop()
         wake.stop()
         gate.invalidate()
         phase = gate.phase
         lastRefresh = 0
     }
     private(set) var snapshot = Snapshot()
+    var localTurn: Bool {
+        wake.mode.permitsLocalTurn(continuous: wake.continuous, phase: phase, panel: snapshot.panel,
+                                   input: snapshot.input, others: snapshot.otherInput, hasInput: snapshot.hasInput)
+    }
     private(set) var phase: CallGate.Phase = .unknown
     private(set) var access = PostingAccess.read()
     private(set) var probeResult: String?
@@ -89,7 +113,7 @@ final class Controller {
     @ObservationIgnored private var lastRefresh = 0.0
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
-    func poll() async {
+    func poll(details: Bool = true) async {
         if let until = rest.until, until <= Date() {
             rest.tick(until)
             invalidate()
@@ -99,7 +123,10 @@ final class Controller {
         defer { sampling = false }
         let generation = epoch
         let app = Target.current()
-        let data = await Task.detached(priority: .utility) { Snapshot.read(app) }.value
+        let check = avoidBusyMic || wake.continuous || wake.relayEnabled
+        let data = await Task.detached(priority: wake.relaying ? .userInitiated : .utility) {
+            Snapshot.read(app, checkOthers: check, details: details)
+        }.value
         guard epoch == generation, app == Target.current() else { return }
         update(app, data)
         let before = wake.mode
@@ -113,6 +140,13 @@ final class Controller {
             lastTest?.observe(.offline)
             target = app
             gate = CallGate()
+        }
+        if avoidBusyMic {
+            micGuard.observe(data.otherInput, at: now)
+            if micGuard.blocked {
+                sounds.stop()
+                wake.stop()
+            }
         }
         if snapshot != data { snapshot = data }
         let allowed = PostingAccess.read()
@@ -130,8 +164,8 @@ final class Controller {
         }
         let previous = lastTest
         lastTest?.observe(phase)
-        if previous != .detected, lastTest == .detected, UserDefaults.standard.bool(forKey: "cue") {
-            NSSound(named: "Pop")?.play()
+        if previous != .detected, lastTest == .detected, !suspended {
+            if !wake.relayEnabled { sounds.play(at: .connected) }
         }
         lastRefresh = now
     }
@@ -205,6 +239,10 @@ final class Controller {
     private(set) var releaseMS: Int?
     private(set) var keyMS: Int?
     private(set) var observedMS: Int?
+    private(set) var relayMS: Int?
+    func relayStarted() {
+        if let detectedAt { relayMS = Int((now - detectedAt) * 1000) }
+    }
     @ObservationIgnored private var detectedAt: Double?
     @ObservationIgnored private var postedAt: Double?
 
@@ -214,6 +252,7 @@ final class Controller {
         releaseMS = nil
         keyMS = nil
         observedMS = nil
+        relayMS = nil
     }
 
     func start(_ route: VoiceRoute, checked: (Target, Bool)? = nil, released: Double? = nil) {
@@ -233,9 +272,12 @@ final class Controller {
         }
         epoch += 1 // Discard any observation made before this click.
         let app = Target.current()
-        let fresh = Snapshot.read(app)
+        let relay = route == .wake && wake.relaying
+        let fresh = Snapshot.read(app, checkOthers: avoidBusyMic || relay)
+        if relay && (fresh.otherInput != false || !wake.relayReady()) { return cancel("输入被占用") }
         let timely = now - lastRefresh < 2
         update(app, fresh)
+        guard !suspended else { return cancel("麦克风避让中") }
         guard timely else { return cancel("上次采样已过期") }
         guard let app, app == expected, app == Target.current() else { return cancel("ChatGPT 进程已变化") }
         guard fresh.hasInput, fresh.hasOutput else { return cancel("音频设备不可用") }
@@ -256,18 +298,19 @@ final class Controller {
         }
         guard gate.begin(at: now) else { return cancel("空闲检查失效") }
         phase = gate.phase
-        wake.stop()
+        if !relay { wake.stop() }
         lastTest = .attempted
         for event in [down, up] {
             event.flags = [.maskControl, .maskShift]
             event.postToPid(app.pid)
         }
-        if route == .wake, let detectedAt, let released {
+        if route == .wake, let detectedAt {
             let stamp = now
-            releaseMS = Int((released - detectedAt) * 1000)
+            releaseMS = released.map { Int(($0 - detectedAt) * 1000) }
             keyMS = Int((stamp - detectedAt) * 1000)
             postedAt = stamp
             didPost?()
+            if !relay { sounds.play(at: .trigger) }
         }
     }
 }

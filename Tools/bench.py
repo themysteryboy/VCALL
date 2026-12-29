@@ -2,7 +2,7 @@
 import subprocess as sp
 from tempfile import TemporaryDirectory
 from pathlib import Path
-app = 'Delivery/0.10.0/VCALL.app/Contents/MacOS/VCALL'
+app = 'Delivery/0.13.0/VCALL.app/Contents/MacOS/VCALL'
 with TemporaryDirectory() as folder:
     path = str(Path(folder)/'test.aiff')
     for voice in ['Samantha', 'Eddy (English (US))', 'Flo (English (US))']:

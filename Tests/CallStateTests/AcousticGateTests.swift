@@ -13,7 +13,7 @@ private func frames(_ count: Int, _ rms: Float, _ gate: inout AcousticGate) -> [
     #expect(voice.first == .open)
     let tail = frames(86, 0.0001, &gate)
     #expect(tail[0] == .feed)
-    #expect(tail[9] == .checkEnd)
+    #expect(tail[5] == .checkEnd)
     #expect(tail[84] == .close)
     #expect(tail[85] == .keep)
 }
@@ -25,7 +25,7 @@ private func frames(_ count: Int, _ rms: Float, _ gate: inout AcousticGate) -> [
     let speech = frames(50, 0.012, &gate)
     #expect(speech.first == .open)
     let tail = frames(14, 0.00065, &gate)
-    #expect(tail.indices.filter { tail[$0] == .checkEnd } == [9])
+    #expect(tail.indices.filter { tail[$0] == .checkEnd } == [7])
 }
 
 @Test func pauseIsNotASecondSpeculativeTrigger() {
@@ -48,4 +48,29 @@ private func frames(_ count: Int, _ rms: Float, _ gate: inout AcousticGate) -> [
         #expect(!tail.contains(.checkEnd))
         #expect(tail.contains(.close))
     }
+}
+
+@Test func endpointDoesNotMoveWhenNoiseDropsWithinWord() {
+    var gate = AcousticGate()
+    _ = frames(100, 0.0006, &gate)
+    _ = frames(51, 0.03, &gate)
+    let tail = frames(16, 0, &gate)
+    #expect(tail.indices.filter { tail[$0] == .checkEnd } == [7])
+}
+
+@Test func lowSteadyNoiseAtStartupDoesNotLaunchDecoder() {
+    var gate = AcousticGate()
+    #expect(frames(600, 0.00058, &gate).allSatisfy { $0 == .keep })
+    #expect(gate.step(rms: 0.01) == .open)
+    var fresh = AcousticGate()
+    #expect(fresh.step(rms: 0.02) == .open)
+}
+
+@Test func earlyPreviewDoesNotSuppressNormalCheck() {
+    var gate = AcousticGate()
+    _ = frames(60, 0, &gate)
+    _ = frames(55, 0.02, &gate)
+    let quiet = frames(8, 0, &gate)
+    #expect(quiet.indices.filter { quiet[$0] == .preview } == [2])
+    #expect(quiet.indices.filter { quiet[$0] == .checkEnd } == [5])
 }

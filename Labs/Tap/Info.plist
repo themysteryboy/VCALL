@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.vcall.taplab</string>
+<key>CFBundleExecutable</key><string>TapLab</string>
+<key>CFBundleName</key><string>VCALL Tap Lab</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSUIElement</key><true/>
+<key>NSAudioCaptureUsageDescription</key><string>Test capture of the VCALL lab's own synthetic signal only.</string>
+<key>NSMicrophoneUsageDescription</key><string>Test the temporary VCALL aggregate input using synthetic audio only.</string>
+</dict></plist>

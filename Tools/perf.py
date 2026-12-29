@@ -40,7 +40,7 @@ def variant(source, kind):
     return target
 
 if __name__ == '__main__':
-    app = sys.argv[1] if len(sys.argv) > 1 else 'Delivery/0.10.0/VCALL.app/Contents/MacOS/VCALL'
+    app = sys.argv[1] if len(sys.argv) > 1 else 'Delivery/0.13.0/VCALL.app/Contents/MacOS/VCALL'
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
         generate(folder)

@@ -47,7 +47,6 @@ struct Panel: View {
     @Bindable var model: Controller
     @AppStorage("english") private var english = Locale.preferredLanguages.first?.hasPrefix("zh") != true
     @AppStorage("welcomeComplete") private var done = false
-    @AppStorage("cue") private var cue = false
     let dismiss: () -> Void
     private var wake: WakeListener { model.wake }
     private func t(_ zh: String, _ en: String) -> String { english ? en : zh }
@@ -71,6 +70,8 @@ struct Panel: View {
     }
     private var headline: String {
         if model.rest.until != nil { return t("已暂停","Paused") }
+        if wake.mode != .off && model.phase == .ready && model.micGuard.blocked { return t("智能避让","Auto-paused") }
+        if wake.collecting { return t("整句练习","Practice") }
         if wake.listening { return wake.mode == .voice ? t("等待唤醒","Listening") : t("仅识别","Practice") }
         if model.phase == .active || model.phase == .starting || model.phase == .unconfirmed { return phase }
         if wake.mode == .off { return t("监听关闭","Off") }
@@ -79,6 +80,24 @@ struct Panel: View {
 
     private var hint: String {
         if let until = model.rest.until { return t("暂停至 ","Paused until ") + until.formatted(date: .omitted, time: .shortened) }
+        if wake.relayEnabled && wake.mode == .off {
+            return t("先在 ChatGPT 选择 VCALL Voice，然后选择「唤醒 Voice」。","Select VCALL Voice in ChatGPT, then choose Voice here.")
+        }
+        if wake.collecting { return t("请继续说，停顿后在本机转写。","Keep speaking. Transcription starts after a pause.") }
+        if wake.continuous && wake.mode == .off {
+            if let error = wake.lastError { return t(error, "Check mic access and device availability.") }
+            return t("选「仅识别」练习整句。要通话，请在设置里关闭整句练习。","Choose Practice. Disable full-sentence practice in Settings to use Voice.")
+        }
+        if wake.continuous && wake.mode == .detect {
+            if wake.plan.count != 1 || wake.plan.first?.kind != .builtIn {
+                return t("请只选 Mac 内置麦。","Select only the built-in mic.")
+            }
+            if !model.localTurn || model.suspended {
+                return t("等待麦克风空闲，或检查当前通话。","Waiting for an idle mic. Check for active calls.")
+            }
+            return wake.listening ? t("请连说唤醒词和问题。音频只在本机处理。","Say the phrase and question together. Local only.") :
+                t(wake.status,"Preparing the microphone…")
+        }
         switch model.phase {
         case .unconfirmed: return t("未观察到接通。请还原 ChatGPT 主窗口，确认没有通话后再重置。","Restore the ChatGPT window. Reset only if no call is running.")
         case .active, .possible: return t("已暂停触发。在 ChatGPT 点结束，或说「请结束通话」。","Triggers paused. End in ChatGPT or ask it to end the call.")
@@ -87,6 +106,14 @@ struct Panel: View {
         case .unknown: return t("无法确认空闲。可在 ChatGPT 手动开关一次 Voice，再查看诊断。","Cannot verify idle. Try starting and ending Voice manually, then check Status.")
         case .settling: return t("确认空闲 2 秒后再允许触发。","Checking for two seconds of inactivity.")
         case .ready: break
+        }
+        if wake.mode != .off {
+            switch model.micGuard.state {
+            case .busy: return t("其他应用正在使用麦克风，释放后自动恢复。","Another app is using a mic. Listening will resume automatically.")
+            case .unknown: return t("无法确认麦克风占用，已暂停监听。","Paused until mic activity can be verified.")
+            case .settling: return t("麦克风空闲两秒后恢复。","Resuming after two seconds of inactivity.")
+            case .clear: break
+            }
         }
         if wake.mode == .off {
             if let error = wake.lastError { return t(error + "。请检查麦克风权限和设备。","Check microphone access and device availability.") }
@@ -103,6 +130,9 @@ struct Panel: View {
         if wake.mode == .detect {
             return wake.hits >= 3 ? t("已命中三次。若有误触发，可调至「严格」。","Three hits. Try Strict if you get false triggers.") :
                 t("仅本地识别，不会发键。每次等恢复监听再说。","Local only. Wait for listening to resume between attempts.")
+        }
+        if wake.relayEnabled {
+            return t("请连说唤醒词和问题。通话期间继续使用 Mac 内置麦。","Say the phrase and question together. The built-in mic stays on for the call.")
         }
         return t("直接说唤醒词。通话中暂停监听，结束后自动恢复。","Say the phrase. Listening pauses during calls and resumes after.")
     }
@@ -138,7 +168,7 @@ struct Panel: View {
             }
             Divider()
             HStack {
-                Text("0.10.0 beta").foregroundStyle(.secondary)
+                Text("0.13.0 beta").foregroundStyle(.secondary)
                 Spacer()
                 Button(t("退出 VCALL","Quit VCALL")) { NSApp.terminate(nil) }.buttonStyle(.plain)
             }.font(.caption)
@@ -152,7 +182,7 @@ struct Panel: View {
                     .lineLimit(2).minimumScaleFactor(0.7).textSelection(.enabled)
                 Label(currentInputs, systemImage: "mic")
                     .font(.callout).foregroundStyle(.secondary)
-                if !wake.preferred.isEmpty && !wake.plan.contains(where: { $0.id == wake.preferred }) {
+                if !wake.relayEnabled && !wake.preferred.isEmpty && !wake.plan.contains(where: { $0.id == wake.preferred }) {
                     Text(t("指定设备不可用","Selected device unavailable")).foregroundStyle(.orange)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(14)
@@ -161,8 +191,14 @@ struct Panel: View {
                 Text(t("关闭","Off")).tag(WakeMode.off)
                 Text(t("仅识别","Practice")).tag(WakeMode.detect)
                 Text(t("唤醒 Voice","Voice")).tag(WakeMode.voice)
-            }.pickerStyle(.segmented).labelsHidden()
+                    .disabled(wake.continuous)
+            }.pickerStyle(.segmented).labelsHidden().disabled(wake.checkingRelay)
             Text(hint).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
+            if let text = wake.transcript {
+                ScrollView { Text(text).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                    .frame(height: 64)
+            }
+            if let note = wake.turnNote, !(wake.relayEnabled && wake.mode == .off) { Text(note).font(.caption).foregroundStyle(.secondary) }
             if model.phase == .unconfirmed {
                 Button(t("确认无通话，恢复待机","No call active · Reset")) { model.confirmIdle() }
             } else if wake.mode == .voice && model.access.mode == .needsTarget {
@@ -192,19 +228,56 @@ struct Panel: View {
         }
     }
 
+    private var cueControls: some View {
+        @Bindable var sound = model.sounds
+        return VStack(alignment: .leading, spacing: 7) {
+            Picker(t("提示音","Cue"), selection: $sound.timing) {
+                Text(t("关闭","Off")).tag(CuePlayer.Timing.off)
+                Text(t("发送快捷键时","Shortcut sent")).tag(CuePlayer.Timing.trigger)
+                Text(t("检测到接通时","Call detected")).tag(CuePlayer.Timing.connected)
+            }
+            if sound.timing != .off {
+                HStack {
+                    Picker(t("音效","Sound"), selection: $sound.tone) {
+                        ForEach([CuePlayer.Tone.pop, .tink, .morse], id: \.self) { tone in
+                            Text(tone.rawValue).tag(tone)
+                        }
+                        if sound.hasCustom || sound.tone == .custom {
+                            Text(t("自定义","Custom")).tag(CuePlayer.Tone.custom)
+                        }
+                    }.labelsHidden()
+                    Button(t("试听","Play")) { sound.play(at: sound.timing) }
+                        .disabled(wake.mode != .off || model.suspended || model.phase != .ready && model.phase != .offline)
+                    Button(t("导入","Import")) { sound.chooseFile() }
+                    if sound.hasCustom {
+                        Button { sound.remove() } label: { Image(systemName: "trash") }
+                            .help(t("移除导入的副本","Remove imported copy"))
+                    }
+                }
+                Text(sound.failed ? t("音效不可用，请检查格式或重新导入。","Sound unavailable. Check format or import again.") :
+                    t("关闭监听后试听。WAV / AIFF，≤ 1 秒，≤ 512 KB。","Turn listening off to preview. WAV / AIFF ≤ 1 s, ≤ 512 KB."))
+                    .font(.caption).foregroundStyle(sound.failed ? Color.orange : Color.secondary)
+            }
+        }
+    }
+
     private var settings: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Picker(t("待机输入","Standby"), selection: Binding(get: { wake.preferred }, set: { wake.choose($0) })) {
-                Text(t("Mac 内置麦","Built-in mic")).tag("")
-                if !wake.preferred.isEmpty && !wake.devices.contains(where: { $0.id == wake.preferred }) {
-                    Text(t("设备离线","Disconnected")).tag(wake.preferred)
+            if wake.relayEnabled {
+                Label(t("待机与通话 · Mac 内置麦","Standby and calls · Built-in mic"), systemImage: "mic.fill")
+            } else {
+                Picker(t("待机输入","Standby"), selection: Binding(get: { wake.preferred }, set: { wake.choose($0) })) {
+                    Text(t("Mac 内置麦","Built-in mic")).tag("")
+                    if !wake.preferred.isEmpty && !wake.devices.contains(where: { $0.id == wake.preferred }) {
+                        Text(t("设备离线","Disconnected")).tag(wake.preferred)
+                    }
+                    ForEach(wake.devices) { device in Text(device.name).tag(device.id) }
                 }
-                ForEach(wake.devices) { device in Text(device.name).tag(device.id) }
+                if wake.devices.contains(where: { $0.id == wake.preferred && $0.kind == .continuity }) {
+                    Toggle(t("同时监听 Mac 内置麦","Include the built-in mic"), isOn: Binding(get: { wake.includeMac }, set: { wake.choose(wake.preferred, together: $0) }))
+                }
+                Text(t("只影响待机。选蓝牙麦可能降低播放音质。","Standby only. Bluetooth input can reduce playback quality.")).font(.caption).foregroundStyle(.secondary)
             }
-            if wake.devices.contains(where: { $0.id == wake.preferred && $0.kind == .continuity }) {
-                Toggle(t("同时监听 Mac 内置麦","Include the built-in mic"), isOn: Binding(get: { wake.includeMac }, set: { wake.choose(wake.preferred, together: $0) }))
-            }
-            Text(t("只影响待机。选蓝牙麦可能降低播放音质。","Standby only. Bluetooth input can reduce playback quality.")).font(.caption).foregroundStyle(.secondary)
             Divider()
             HStack {
                 Text(t("唤醒词","Phrase"))
@@ -224,8 +297,44 @@ struct Panel: View {
                 Text(t("灵敏","Sensitive")).tag(Sensitivity.sensitive)
             }.pickerStyle(.segmented)
             Divider()
-            Toggle(t("检测到接通时提示音","Play a cue on call detection"), isOn: $cue)
-            Toggle(t("下次启动恢复监听模式","Restore mode on launch"), isOn: Binding(get: { model.remember }, set: { model.remember = $0 }))
+            if !wake.continuous {
+                Toggle(t("连续唤醒 · 实验性","Continuous Voice · Beta"), isOn: Binding(
+                    get: { wake.relayEnabled },
+                    set: { enabled in
+                        model.sounds.stop()
+                        wake.configureRelay(enabled)
+                        model.saveMode()
+                    }))
+                    .disabled(wake.checkingRelay || wake.mode != .off || model.phase == .active || model.phase == .starting)
+                if wake.checkingRelay {
+                    Text(t("正在验证音频通路…","Checking the audio path…")).font(.caption)
+                } else if wake.setupError {
+                    Text(t("自检失败。检查系统音频权限和内置扬声器 48 kHz 格式，再重试。","Check system audio access and built-in 48 kHz output, then retry.")).font(.caption).foregroundStyle(.orange)
+                }
+                Text(wake.relayEnabled ?
+                    t("在 ChatGPT 选 VCALL Voice，再回首页选「唤醒 Voice」。关闭前请先选回原麦。","Choose VCALL Voice in ChatGPT, then Voice on Home. Restore the original mic before disabling.") :
+                    t("可直接连说问题。仅本次运行，需系统音频权限。","Ask in one breath. Requires system audio access for this run."))
+                    .font(.caption).fixedSize(horizontal: false, vertical: true)
+                Text(t("接通后共享唤醒词及后续原声。此输入对其他应用可见。请用耳机，勿用于私密通话。","Shares the wake phrase and live speech via an input accessible to other apps. Use headphones. Avoid private calls."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if !wake.relayEnabled {
+                Toggle(t("其他应用使用麦克风时暂停监听","Pause when other apps use a mic"), isOn: $model.avoidBusyMic)
+                Toggle(t("整句练习（本机英文转写）","Full-sentence practice (English)"), isOn: Binding(get: { wake.continuous }, set: { wake.continuous = $0 }))
+                    .disabled(wake.mode != .off || wake.checkingRelay)
+                if wake.continuous {
+                    Text(t("仅识别模式。使用 Mac 内置麦和系统已有的英文模型，文字显示 15 秒，不发送。","Practice only. Uses the built-in mic and installed US English model. Text disappears after 15 seconds. Nothing is sent."))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if !wake.continuous { cueControls }
+            } else {
+                Toggle(t("兼容时序（首字缺失时开启）","Compatibility timing for clipped starts"),
+                       isOn: Binding(get: { wake.compatibleTiming }, set: { wake.compatibleTiming = $0 }))
+                    .disabled(wake.mode != .off)
+                Text(t("自动避让其他录音应用 · 提示音关闭","Other recording apps pause streaming · Cues off")).font(.caption)
+            }
+            Divider()
+            Toggle(t("下次启动恢复监听模式","Restore mode on launch"), isOn: Binding(get: { model.remember }, set: { model.remember = $0 })).disabled(wake.continuous || wake.relayEnabled)
             Toggle(t("登录时启动","Launch at login"), isOn: Binding(get: { model.login == .enabled }, set: { model.loginChange($0) }))
             if model.loginFailed || model.login == .requiresApproval {
                 Text(t("请将应用移至应用程序目录并检查登录项。","Check Applications and Login Items.")).foregroundStyle(.orange).font(.caption)
@@ -265,10 +374,13 @@ struct Panel: View {
             if let result = model.lastTest {
                 Text(t(model.testLabel + " · " + result.label, result.english)).font(.caption)
             }
-            if let release = model.releaseMS, let key = model.keyMS {
+            if let key = model.keyMS {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(t("命中 → 释放麦克风","Hit → mic release") + "  \(release) ms")
+                    if let release = model.releaseMS { Text(t("命中 → 释放麦克风","Hit → mic release") + "  \(release) ms") }
                     Text(t("命中 → 发送快捷键","Hit → shortcut") + "  \(key) ms")
+                    if let relay = model.relayMS {
+                        Text(t("命中 → 本机开始转送","Hit → local relay started") + "  \(relay) ms")
+                    }
                     if let observed = model.observedMS {
                         Text(t("发键 → 观察到双信号","Shortcut → both signals") + "  \(observed) ms")
                     }

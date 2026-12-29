@@ -2,7 +2,7 @@
 
 在 Mac 上说 **Hey Chat**，就能启动官方 ChatGPT 的语音对话。唤醒词在本地识别，无需 API 密钥。
 
-**[下载 Apple Silicon 版（DMG）](https://github.com/themysteryboy/VCALL/releases/download/v0.10.0-beta/VCALL-0.10.0-beta-arm64.dmg)** · [0.10.0 测试版与校验值](https://github.com/themysteryboy/VCALL/releases/tag/v0.10.0-beta) · [English](README.md)
+**[下载 Apple Silicon 版（DMG）](https://github.com/themysteryboy/VCALL/releases/download/v0.13.0-beta/VCALL-0.13.0-beta-arm64.dmg)** · [0.13.0 测试版与校验值](https://github.com/themysteryboy/VCALL/releases/tag/v0.13.0-beta) · [English](README.md)
 
 ## 安装
 
@@ -13,6 +13,10 @@
 3. **开始对话**　在诊断页只授权控制 **ChatGPT**，选择「唤醒 Voice」，再说 **Hey Chat**。在 ChatGPT 里结束通话后，VCALL 会自动恢复监听。
 
 待机监听会持续使用麦克风。VCALL 不保存或上传待机音频。私密谈话时请关闭监听，避免误触发。
+
+**连续唤醒（实验性）**　想一口气说完 “Hey Chat, what does shawty mean?”，请先关闭监听，在设置中启用连续唤醒，再在 ChatGPT 中选择 **VCALL Voice**，最后回到 VCALL 开启「唤醒 Voice」。使用 Mac 内置麦和耳机。若首字缺失，关闭监听后启用兼容时序。
+
+此模式需要系统音频权限。唤醒词和后续语音会经过其他应用也能访问的本地输入，请勿用于敏感对话。停用前先在 ChatGPT 选回原麦克风。[隐私说明](PRIVACY.md)
 
 <details>
 <summary>查看设置截图</summary>
@@ -37,7 +41,7 @@
 
 ```sh
 ./Tools/verify.sh
-open Delivery/0.10.0/VCALL.app
+open Delivery/0.13.0/VCALL.app
 ```
 
 旧版 SDK 可尝试 `VCALL_PRACTICE_ONLY=1 ./Tools/verify.sh`，仅练习唤醒词，不自动拨通。

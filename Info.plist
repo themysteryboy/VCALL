@@ -7,10 +7,11 @@
 <key>CFBundleExecutable</key><string>VCALL</string>
 <key>CFBundleIdentifier</key><string>local.vcall.publicbeta</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>16</string>
-<key>CFBundleShortVersionString</key><string>0.10.0</string>
+<key>CFBundleVersion</key><string>21</string>
+<key>CFBundleShortVersionString</key><string>0.13.0</string>
 <key>LSMinimumSystemVersion</key><string>14.2</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSMicrophoneUsageDescription</key><string>VCALL detects your wake phrase locally. Standby audio is never saved or uploaded. ChatGPT handles live calls.</string>
+<key>NSAudioCaptureUsageDescription</key><string>Continuous Voice uses a muted tap on VCALL’s own output to send the wake phrase, question and live speech to the VCALL Voice input. Other apps may access this input.</string>
+<key>NSMicrophoneUsageDescription</key><string>VCALL detects your wake phrase locally. Continuous Voice shares audio from the estimated wake phrase onward through a local input. ChatGPT handles live calls.</string>
 </dict></plist>

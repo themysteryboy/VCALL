@@ -1,12 +1,15 @@
 /// Per-input decisions for 10 ms mono frames. No speech or identity classification.
 public struct AcousticGate {
-    public enum Step { case keep, open, feed, checkEnd, close }
+    public enum Step { case keep, open, feed, preview, checkEnd, close }
     private var floor: Float = 0.00015
+    private var cold = true
     private var minimum: Float = .infinity
     private var previous: Float = .infinity
     private var frames = 0
     private var age = 0
     private var quiet = 0
+    private var endpoint = 8
+    private var previewed = false
     private var tried = false
     private var peak: Float = 0
     public init() {}
@@ -14,6 +17,12 @@ public struct AcousticGate {
     public mutating func step(rms: Float) -> Step {
         // The minimum over adjacent half-second blocks follows a steady fan
         // without letting a single loud word raise the threshold.
+        // Seed only at startup. A low steady noise floor used to open the
+        // decoder for ~1.35 s before the first minimum was available.
+        if cold {
+            cold = false
+            if rms < 0.001 { floor = rms }
+        }
         minimum = min(minimum, rms)
         frames += 1
         if frames == 50 {
@@ -29,6 +38,9 @@ public struct AcousticGate {
             age = 1
             quiet = 0
             peak = rms
+            // Freeze this decision at onset so changing noise cannot skip the check.
+            endpoint = floor < 0.00015 ? 6 : 8
+            previewed = false
             tried = false
             return .open
         }
@@ -39,7 +51,12 @@ public struct AcousticGate {
             age = 0
             return .close
         }
-        if !tried, quiet == 10, (40...200).contains(age), peak >= threshold * 6 {
+        if !tried, !previewed, endpoint == 6, quiet == 3,
+           (30...190).contains(age - quiet), peak >= threshold * 6 {
+            previewed = true
+            return .preview
+        }
+        if !tried, quiet == endpoint, (30...190).contains(age - quiet), peak >= threshold * 6 {
             tried = true
             return .checkEnd
         }

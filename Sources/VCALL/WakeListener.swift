@@ -1,9 +1,98 @@
+import VoiceTap
 import AVFoundation
 import CallState
 import Observation
 
 @MainActor @Observable
 final class WakeListener {
+    // Explicit opt-in per run. The ordinary shortcut path stays unchanged.
+    var continuous = false {
+        didSet { stop(); turnNote = nil }
+    }
+    var compatibleTiming = false
+    private var timing: RelayTiming { compatibleTiming ? .compatible : .responsive }
+    var nextRelayCheck: Double? { relayGate?.nextCheck }
+    @ObservationIgnored var routeChanged: (() -> Void)?
+    private(set) var relayEnabled = false
+    private(set) var relaying = false
+    private(set) var checkingRelay = false
+    private(set) var setupError = false
+    @ObservationIgnored private var verified: VerifiedDevice?
+    private var device: OpaquePointer? { verified?.raw }
+    @ObservationIgnored private var stream: VoiceStream?
+    @ObservationIgnored private var relayGate: RelayGate?
+    @ObservationIgnored private var relayTarget: Target?
+    private var useRelay: Bool { relayEnabled && mode == .voice }
+
+    func configureRelay(_ enabled: Bool) {
+        stop()
+        verified = nil
+        setupError = false
+        relayEnabled = false
+        turnNote = nil
+        guard enabled else { return }
+        guard !checkingRelay, mode == .off else { return }
+        checkingRelay = true
+        Task { [weak self] in
+            let notify: @Sendable () -> Void = { [weak self] in
+                Task { @MainActor in self?.routeChanged?() }
+            }
+            let created = await Task.detached(priority: .userInitiated) { VerifiedDevice(onChange: notify) }.value
+            guard let self else { return }
+            self.checkingRelay = false
+            guard self.mode == .off else { return }
+            guard let created else {
+                self.setupError = true
+                self.turnNote = "自检失败 · Check system audio access and 48 kHz output"
+                return
+            }
+            self.verified = created
+            self.relayEnabled = true
+            self.turnNote = "请在 ChatGPT 选择 VCALL Voice · Select in ChatGPT"
+        }
+    }
+
+    func relayReady() -> Bool {
+        guard let device else { return false }
+        return vcHealthy(device) && !vcRunning(device)
+    }
+
+    private func advance(_ owner: Controller) {
+        guard let device, let stream, let relayTarget, let input = captures.first?.input,
+              var check = relayGate else { return stop() }
+        let s = owner.snapshot
+        let safe = !owner.suspended && owner.access.mode == .targeted &&
+            Target.current() == relayTarget && s.otherInput == false &&
+            now - (heartbeat[input.id] ?? turnStart) < 3 && vcHealthy(device) &&
+            (s.input != true || !s.conflictingRoute)
+        let action = check.step(at: now, phase: owner.phase, input: s.input,
+                                deviceRunning: vcRunning(device), safe: safe)
+        relayGate = check
+        switch action {
+        case .wait, .live: return
+        case .start:
+            guard let queue = stream.raw, vcStart(device, queue) else {
+                return fail("连续语音未启动，请检查系统音频权限")
+            }
+            owner.relayStarted()
+            turnNote = "发送首句与实时语音 · Streaming via VCALL Voice"
+        case .end:
+            stop()
+            turnNote = nil
+        case .cancel:
+            let active = check.streaming
+            stop()
+            turnNote = active ? "已停送 · Stream stopped" : "首句已丢弃，请检查 VCALL Voice · Buffer discarded"
+        }
+    }
+
+    private(set) var turnNote: String?
+    private(set) var collecting = false
+    @ObservationIgnored private var transcription: Task<Void, Never>?
+    @ObservationIgnored private var erase: Task<Void, Never>?
+    private(set) var transcript: String?
+    @ObservationIgnored private var turnStart = 0.0
+    @ObservationIgnored private var turnID: UInt64?
     private(set) var mode = WakeMode.off
     private(set) var phrase = WakePhrase.parse(UserDefaults.standard.string(forKey: "publicPhrase") ?? "") ?? .chat
     private(set) var sensitivity = Sensitivity(rawValue: UserDefaults.standard.string(forKey: "sensitivity") ?? "") ?? .balanced
@@ -20,6 +109,7 @@ final class WakeListener {
     private(set) var includeMac = UserDefaults.standard.bool(forKey: "includeMac")
     @ObservationIgnored private var gate = WakeGate()
     @ObservationIgnored private var captures: [StandbyCapture] = []
+    @ObservationIgnored private var scanning = false
     @ObservationIgnored private var lastScan = 0.0
     @ObservationIgnored private var started = 0.0
     @ObservationIgnored private var heartbeat: [String: Double] = [:]
@@ -29,7 +119,8 @@ final class WakeListener {
     private var now: Double { ProcessInfo.processInfo.systemUptime }
 
     var plan: [StandbyInput] {
-        StandbyInput.plan(preferred, includeMac: includeMac,
+        if relayEnabled { return Array(devices.filter { $0.kind == .builtIn }.prefix(1)) }
+        return StandbyInput.plan(preferred, includeMac: includeMac,
                           available: devices.filter { !unavailable.contains($0.id) })
     }
 
@@ -75,17 +166,31 @@ final class WakeListener {
     func setMode(_ newMode: WakeMode) {
         stop()
         resetRecovery()
-        mode = newMode
+        turnNote = nil
+        mode = continuous && newMode == .voice ? .off : newMode
         hits = 0
         lastHit = nil
-        status = newMode == .off ? "未开启" : "等待空闲"
-        if newMode != .off && AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+        status = mode == .off ? "未开启" : "等待空闲"
+        if mode != .off && AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
             status = "等待麦克风授权"
             Task { _ = await AVCaptureDevice.requestAccess(for: .audio) }
         }
     }
 
     func stop() {
+        if let device { vcStop(device) }
+        if relaying { turnNote = nil }
+        relaying = false
+        relayGate = nil
+        relayTarget = nil
+        stream = nil
+        turnID = nil
+        collecting = false
+        transcription?.cancel()
+        transcription = nil
+        erase?.cancel()
+        erase = nil
+        transcript = nil
         gate.stop()
         listening = false
         releaseTimer?.cancel()
@@ -106,11 +211,18 @@ final class WakeListener {
     }
 
     func reconcile(_ owner: Controller) {
-        if now - lastScan >= (listening ? 5 : 2) {
+        // No hot-plug discovery on the active call path. The selected
+        // capture reports failures and its heartbeat covers disconnects.
+        if !relaying, !scanning, now - lastScan >= (listening ? 5 : 2) {
             lastScan = now
-            let found = StandbyInput.connected()
-            if devices != found { devices = found }
-            unavailable.formIntersection(found.map(\.id))
+            scanning = true
+            Task { [weak self] in
+                let found = await Task.detached(priority: .utility) { StandbyInput.connected() }.value
+                guard let self else { return }
+                self.scanning = false
+                if self.devices != found { self.devices = found }
+                self.unavailable.formIntersection(found.map(\.id))
+            }
         }
         guard mode != .off else { return }
         switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -124,7 +236,35 @@ final class WakeListener {
             unavailable.removeAll()
         }
         let s = owner.snapshot
-        guard mode.allows(owner.phase, mode: owner.access.mode, input: s.hasInput, output: s.hasOutput),
+        if relaying {
+            if pending != nil {
+                if owner.suspended || owner.phase != .ready || s.otherInput != false || now-turnStart > 1 {
+                    stop()
+                }
+                return
+            }
+            return advance(owner)
+        }
+        if useRelay && (s.otherInput != false || !relayReady()) {
+            stop()
+            turnNote = "暂停 · 检查其他录音应用和 VCALL Voice 输入 / Check audio route"
+            status = "等待独占输入"
+            return
+        }
+        if collecting {
+            if owner.suspended || owner.probing || !owner.localTurn || now - turnStart > 10 {
+                turnNote = "Cancelled · 已取消"
+                stop()
+            }
+            return
+        }
+        if transcription != nil {
+            if owner.suspended || !owner.localTurn { stop() }
+            return
+        }
+        let allowed = continuous && mode == .detect ? owner.localTurn :
+            mode.allows(owner.phase, mode: owner.access.mode, input: s.hasInput, output: s.hasOutput)
+        guard allowed,
               !owner.probing, !owner.suspended else {
             stop()
             status = owner.phase == .ready ? "暂停 · 检查权限和设备" : "暂停 · " + owner.phase.title
@@ -135,6 +275,13 @@ final class WakeListener {
             stop()
             status = "暂停 · 无可用的指定麦克风或内置麦"
             return
+        }
+        if continuous {
+            guard requested.count == 1, requested[0].kind == .builtIn,
+                  mode == .detect else {
+                stop()
+                return
+            }
         }
         guard pending == nil else { return }
         if captures.map(\.input) != requested && !captures.isEmpty { stop() }
@@ -147,11 +294,34 @@ final class WakeListener {
         guard let id = gate.begin(at: now) else { return }
         status = "正在连接待机麦克风"
         started = now
+        if useRelay {
+            stream = VoiceStream(timing: timing)
+            turnNote = nil
+        }
         for input in requested {
-            let source = StandbyCapture(input) { [weak self, weak owner] event in
+            let source = StandbyCapture(input, continuous: continuous, relay: stream) { [weak self, weak owner] event in
                 Task { @MainActor in
-                    guard let self, self.gate.session == id else { return }
+                    guard let self else { return }
+                    if self.turnID == id && self.relaying {
+                        switch event {
+                        case .samples: self.heartbeat[input.id] = self.now
+                        case .failure(let error): self.fail(error)
+                        default: break
+                        }
+                        return
+                    }
+                    if self.turnID == id {
+                        if case .utterance(let pcm) = event {
+                            self.transcribe(pcm)
+                        } else if case .failure = event {
+                            self.turnNote = "Input lost · 输入中断"
+                            self.stop()
+                        }
+                        return
+                    }
+                    guard self.gate.session == id else { return }
                     switch event {
+                    case .utterance: break
                     case .samples(let rate, let frames):
                         if self.formats[input.id] == nil {
                             self.formats[input.id] = "\(rate) Hz · \(Int((Double(frames) * 1000 / Double(rate)).rounded())) ms"
@@ -190,14 +360,72 @@ final class WakeListener {
         status = reason + " · 重新选择输入"
     }
 
+    private func transcribe(_ samples: [Float]) {
+        stop()
+        turnNote = "Transcribing locally · 本机转写中"
+        transcription = Task { [weak self] in
+            let text = try? await LocalTranscript.recognize(samples)
+            guard let self, !Task.isCancelled else { return }
+            self.releaseTimer?.cancel()
+            self.releaseTimer = nil
+            self.transcription = nil
+            self.transcript = text
+            self.turnNote = text == nil ? "Unavailable · 本机转写不可用" : "Local only · 未发送"
+            self.erase = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                self?.transcript = nil
+            }
+        }
+        releaseTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            self?.stop()
+            self?.turnNote = "Timeout · 转写超时"
+        }
+    }
+
     private func hit(_ id: UInt64, input: StandbyInput, owner: Controller?, detected: Double) {
         guard gate.consume(id, at: now) else { return }
         let sources = captures
-        stop()
+        if !continuous && !useRelay { stop() }
         status = "冷却中"
-        guard let owner, !owner.probing, !owner.suspended, owner.phase == .ready else { return }
+        guard let owner, !owner.probing, !owner.suspended,
+              owner.phase == .ready || owner.localTurn else { return stop() }
         hits += 1
         lastHit = phrase.rawValue + " · " + input.name + " · " + Date().formatted(date: .omitted, time: .standard)
+        if useRelay {
+            guard let target = Target.current(), sources.count == 1, stream != nil,
+                  relayReady(), now - detected < 1 else { return stop() }
+            turnID = id
+            turnStart = detected
+            heartbeat[input.id] = now
+            relayTarget = target
+            relayGate = RelayGate(at: detected, timing: timing)
+            relaying = true
+            listening = false
+            turnNote = "缓存中，请继续说 · Keep speaking"
+            owner.beginTiming(at: detected)
+            // AX can wait on the target application. Keep UI and audio responsive.
+            pending = Task { [weak self, weak owner] in
+                let blocked = await Task.detached(priority: .userInitiated) { target.minimizedOnly }.value
+                guard !Task.isCancelled, let self, self.turnID == id else { return }
+                self.pending = nil
+                guard let owner, self.now - detected < 1 else { return self.stop() }
+                owner.start(.wake, checked: (target, blocked))
+                if owner.phase != .starting { self.stop() }
+            }
+            return
+        }
+        if continuous {
+            guard mode == .detect, owner.localTurn, sources.count == 1 else { return stop() }
+            erase?.cancel()
+            transcript = nil
+            turnID = id
+            turnStart = detected
+            collecting = true
+            listening = false
+            turnNote = "Listening · 请继续说"
+            return
+        }
         guard mode == .voice else { return }
         // Wait for the other input to release. Cancelling the mode invalidates this launch.
         let deadline = detected + 2

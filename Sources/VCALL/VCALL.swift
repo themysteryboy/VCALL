@@ -11,13 +11,57 @@ final class VCall: NSObject, NSApplicationDelegate {
 
     static func main() {
         let args = CommandLine.arguments
+        if args.count == 3, args[1] == "--check-relay" {
+            UserDefaults.standard.setVolatileDomain(["welcomeComplete": true, "english": false],
+                                                    forName: UserDefaults.argumentDomain)
+            NSApplication.shared.setActivationPolicy(.prohibited)
+            Task { @MainActor in
+                let controller = Controller()
+                let before = Snapshot.read(nil)
+                controller.wake.configureRelay(true)
+                for _ in 0..<150 where controller.wake.checkingRelay {
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                let ready = controller.wake.relayEnabled && controller.wake.relayReady()
+                print("Muted pilot and route", ready)
+                do { try Offline.render(args[2], using: controller) }
+                catch { print(error); controller.wake.configureRelay(false); exit(2) }
+                controller.wake.configureRelay(false)
+                try? await Task.sleep(for: .milliseconds(300))
+                let after = Snapshot.read(nil)
+                let same = before.inputName == after.inputName && before.outputName == after.outputName
+                print("Default devices unchanged", same)
+                exit(ready && same ? 0 : 1)
+            }
+            RunLoop.main.run()
+            return
+        }
+        if args.count == 4, args[1] == "--check-turn" {
+            do { exit(try Offline.checkTurn(args[2], phrase: args[3]) != nil ? 0 : 1) }
+            catch { print(error); exit(2) }
+        }
+        if args.count == 4, args[1] == "--check-transcript" {
+            Task {
+                do {
+                    guard let pcm = try Offline.checkTurn(args[2], phrase: args[3]) else { exit(1) }
+                    print(try await LocalTranscript.recognize(pcm))
+                    exit(0)
+                } catch { print(error); exit(2) }
+            }
+            RunLoop.main.run()
+            return
+        }
         if args.count == 4, args[1] == "--load", ["old", "new"].contains(args[2]) {
             do { try Performance.load(args[3], fast: args[2] == "new"); return } catch { print(error); exit(1) }
         }
         if args.count == 3, args[1] == "--perf" {
             do { try Performance.run(args[2]); return } catch { print(error); exit(1) }
         }
-        if args == [args[0], "--check-idle"] {
+        if args == [args[0], "--check-idle"] || args == [args[0], "--check-guard"] {
+            let checkGuard = args[1] == "--check-guard"
+            if checkGuard {
+                UserDefaults.standard.setVolatileDomain(["avoidBusyMic": true], forName: UserDefaults.argumentDomain)
+            }
             Task { @MainActor in
                 let controller = Controller()
                 let host = NSHostingController(rootView: Panel(model: controller, dismiss: {}))
@@ -28,6 +72,11 @@ final class VCall: NSObject, NSApplicationDelegate {
                         guard controller.wake.mode == .off, !controller.wake.listening,
                               controller.lastTest == nil else { exit(1) }
                         try? await Task.sleep(for: .milliseconds(750))
+                    }
+                    if checkGuard {
+                        print("Other mic active", controller.snapshot.otherInput as Any, controller.micGuard.state)
+                        guard controller.avoidBusyMic, controller.snapshot.otherInput == false,
+                              !controller.micGuard.blocked else { exit(6) }
                     }
                     print("Idle check", pass, controller.phase)
                     guard controller.phase == .ready else { exit(2) }
@@ -51,8 +100,12 @@ final class VCall: NSObject, NSApplicationDelegate {
             RunLoop.main.run()
             return
         }
-        if args.count == 3 && args[1] == "--render" {
-            do { try Offline.render(args[2]); return } catch { print(error); exit(1) }
+        if args.count == 3 && ["--render", "--render-settings"].contains(args[1]) {
+            if args[1] == "--render-settings" {
+                UserDefaults.standard.setVolatileDomain(["english": false, "cueTiming": "trigger",
+                    "avoidBusyMic": true, "welcomeComplete": true], forName: UserDefaults.argumentDomain)
+            }
+            do { try Offline.render(args[2], continuous: args[1] == "--render-settings"); return } catch { print(error); exit(1) }
         }
         if args.count == 5 && args[1] == "--recognize" {
             do {
@@ -116,7 +169,8 @@ final class VCall: NSObject, NSApplicationDelegate {
         }
         if CommandLine.arguments.contains("--check") {
             let app = Target.current()
-            let s = Snapshot.read(app)
+            let s = Snapshot.read(app, checkOthers: true)
+            print("Other mic active:", s.otherInput as Any)
             print("ChatGPT:", app != nil, "panel:", s.panel as Any, "audioProcesses:", s.audioProcesses as Any,
                   "input:", s.input as Any, s.inputName, "output:", s.output as Any, s.outputName)
             return
@@ -162,6 +216,11 @@ final class VCall: NSObject, NSApplicationDelegate {
                      NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
             center.addObserver(self, selector: #selector(power(_:)), name: name, object: nil)
         }
+        model.refreshRequested = { [weak self] in self?.requestRefresh() }
+        model.wake.routeChanged = { [weak self] in
+            guard let self, self.model.wake.relaying, !self.model.rest.asleep else { return }
+            self.requestRefresh()
+        }
         model.restore()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.title = " VCALL"
@@ -195,10 +254,26 @@ final class VCall: NSObject, NSApplicationDelegate {
         }
         Task { await refresh() }
     }
-    func applicationWillTerminate(_ notification: Notification) { model.wake.stop() }
+    func applicationWillTerminate(_ notification: Notification) { model.wake.configureRelay(false) }
 
     private var last: CallGate.Phase?
+    private var refreshing = false
+    private var needsRefresh = false
+    private func requestRefresh() {
+        if refreshing { needsRefresh = true }
+        else { schedule(after: 0.001) }
+    }
+
     func refresh() async {
+        guard !refreshing else { needsRefresh = true; return }
+        refreshing = true
+        defer {
+            refreshing = false
+            if needsRefresh {
+                needsRefresh = false
+                if !model.rest.asleep { requestRefresh() }
+            }
+        }
         timer?.invalidate()
         timer = nil
         if !popover.isShown && !model.needsObservation {
@@ -210,11 +285,13 @@ final class VCall: NSObject, NSApplicationDelegate {
             }
             return
         }
-        await model.poll()
+        await model.poll(details: popover.isShown && model.page == 2)
         if !model.rest.asleep {
             if !popover.isShown, let date = model.rest.until {
                 schedule(after: max(0.1, date.timeIntervalSinceNow))
-            } else if model.awaitingSignals {
+            } else if let delay = model.wake.nextRelayCheck {
+                schedule(after: delay)
+            } else if model.awaitingSignals || model.wake.collecting || model.wake.relaying {
                 schedule(after: 0.15)
             } else {
                 schedule(after: model.wake.listening && !popover.isShown ? 1.15 : 0.75)
