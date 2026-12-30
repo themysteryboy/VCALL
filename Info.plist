@@ -5,10 +5,11 @@
 <key>CFBundleName</key><string>VCALL</string>
 <key>CFBundleDisplayName</key><string>VCALL</string>
 <key>CFBundleExecutable</key><string>VCALL</string>
-<key>CFBundleIdentifier</key><string>local.vcall.publicbeta</string>
+<key>CFBundleIdentifier</key><string>local.vcall.preview</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>21</string>
-<key>CFBundleShortVersionString</key><string>0.13.0</string>
+<key>CFBundleVersion</key><string>25</string>
+<key>VCALLRelease</key><string>0.14.0-alpha.3</string>
+<key>CFBundleShortVersionString</key><string>0.14.0</string>
 <key>LSMinimumSystemVersion</key><string>14.2</string>
 <key>LSUIElement</key><true/>
 <key>NSHighResolutionCapable</key><true/>

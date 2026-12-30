@@ -5,12 +5,12 @@ import statistics
 import sys
 from pathlib import Path
 
-versions = sys.argv[1:] or ['0.12.0', '0.13.0']
+versions = sys.argv[1:] or ['0.14.0-alpha.1', '0.14.0-alpha.3']
 readings = {version: [] for version in versions}
 for n in range(5):
     for version in (versions if n%2 == 0 else versions[::-1]):
-        exe = Path('Delivery') / version / 'VCALL.app/Contents/MacOS/VCALL'
-        p = subprocess.run(['/usr/bin/time', '-l', exe, '--load', 'new',
+        exe = Path('Delivery') / version.removesuffix('+speaker') / 'VCALL.app/Contents/MacOS/VCALL'
+        p = subprocess.run(['/usr/bin/time', '-l', exe, '--load', 'speaker' if version.endswith('+speaker') else 'new',
                             '.build/kws/model/test_wavs/1.wav'], text=True,
                            capture_output=True, timeout=60, check=True)
         row = {}

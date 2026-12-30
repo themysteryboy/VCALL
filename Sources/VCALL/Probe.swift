@@ -157,3 +157,42 @@ extension Target {
         return !main.isEmpty && main.allSatisfy { attribute($0, kAXMinimizedAttribute) as? Bool == true }
     }
 }
+
+extension Target {
+    // Only the caller on the main actor can authorize a write. Resolve the
+    // window again immediately beforehand and never activate another app.
+    @MainActor func expandForWake(optedIn: Bool) -> Bool {
+        let scoped = PostingAccess.read().mode == .targeted
+        guard optedIn, scoped, Target.current() == self,
+              let running = NSRunningApplication(processIdentifier: pid), !running.isHidden else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        func attribute(_ node: AXUIElement, _ key: String) -> CFTypeRef? {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(node, key as CFString, &value) == .success else { return nil }
+            return value
+        }
+        guard let windows = attribute(app, kAXWindowsAttribute) as? [AXUIElement],
+              windows.count == 1, let window = windows.first,
+              attribute(window, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole else { return false }
+        let key = kAXMinimizedAttribute as CFString
+        var writable: DarwinBoolean = false
+        guard StandbyPolicy.mayRestore(optedIn: optedIn, targeted: scoped,
+                  minimized: [attribute(window, kAXMinimizedAttribute) as? Bool]),
+              AXUIElementIsAttributeSettable(window, key, &writable) == .success, writable.boolValue,
+              Target.current() == self,
+              AXUIElementSetAttributeValue(window, key, kCFBooleanFalse) == .success else { return false }
+        return true
+    }
+
+    func restored() -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        var list: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app,kAXWindowsAttribute as CFString,&list) == .success,
+              let windows = list as? [AXUIElement], windows.count == 1, let window = windows.first else { return false }
+        var flag: CFTypeRef?
+        return AXUIElementCopyAttributeValue(window,kAXMinimizedAttribute as CFString,&flag) == .success &&
+            flag as? Bool == false
+    }
+}

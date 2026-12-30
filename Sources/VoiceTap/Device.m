@@ -76,7 +76,8 @@ static NSString *const uid=@"local.vcall.voice.stream.v1";
 struct VCDevice {
     ID mine,sink,tap,dev;
     AudioDeviceIOProcID io;
-    _Atomic uint64_t deadline;
+    _Atomic uint64_t deadline, lastRender;
+    _Atomic bool rendered;
     uint64_t ticks;
 };
 uint32_t vcDeviceID(VCDevice *d) { return d ? d->dev : 0; }
@@ -92,7 +93,9 @@ bool vcHealthy(VCDevice *d) {
         !floatStreams(d->sink,outScope) || !floatStreams(d->dev,inScope)) return false;
     if (d->io) {
         uint64_t now=mach_continuous_time();
-        if (now>=atomic_load(&d->deadline)) return false;
+        // Never renew the safety deadline on a stalled output callback.
+        uint64_t last=atomic_load(&d->lastRender);
+        if (now>=atomic_load(&d->deadline) || (now>last && now-last>=d->ticks)) return false;
         atomic_store(&d->deadline,now+d->ticks);
     }
     return true;
@@ -139,9 +142,12 @@ VCDevice *vcOpen(void) {
     if (AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)cfg,&d->dev)) { vcClose(d); return NULL; }
     return d;
 }
-bool vcStart(VCDevice *d, VCStream *s) {
+static bool startIO(VCDevice *d, VCStream *s, bool pilot) {
     if (!s || !d || d->io || !vcRunning(d) || !vcHealthy(d)) return false;
-    atomic_store(&d->deadline,mach_continuous_time()+d->ticks);
+    uint64_t started=mach_continuous_time();
+    atomic_store(&d->lastRender,started);
+    atomic_store(&d->rendered,false);
+    atomic_store(&d->deadline,started+d->ticks);
     OSStatus e=AudioDeviceCreateIOProcIDWithBlock(&d->io,d->sink,NULL,
         ^(const AudioTimeStamp *now,const AudioBufferList *in,const AudioTimeStamp *t,AudioBufferList *out,const AudioTimeStamp *o){
         unsigned frames=0;
@@ -152,14 +158,17 @@ bool vcStart(VCDevice *d, VCStream *s) {
             unsigned n=b.mDataByteSize/sizeof(float)/b.mNumberChannels;
             if (!frames || n<frames) frames=n;
         }
-        if (mach_continuous_time()>=atomic_load(&d->deadline)) return;
+        uint64_t tick=mach_continuous_time();
+        if (!frames || tick>=atomic_load(&d->deadline) || tick-atomic_load(&d->lastRender)>=d->ticks) return;
+        atomic_store(&d->lastRender,tick);
+        atomic_store(&d->rendered,true);
         float tmp[512];
         for (unsigned j=0;j<frames;j+=512) {
             unsigned count=MIN(512,frames-j);
             vcRender(s,tmp,count);
 #ifdef VCALL_SYNTHETIC_TEST
             // Keep the lab output at -100 dBFS without making speech look silent to the queue.
-            for (unsigned k=0;k<count;k++) tmp[k]/=16384.f;
+            if (!pilot) for (unsigned k=0;k<count;k++) tmp[k]/=16384.f;
 #endif
             for (unsigned i=0;i<out->mNumberBuffers;i++) {
                 AudioBuffer b=out->mBuffers[i];
@@ -172,6 +181,9 @@ bool vcStart(VCDevice *d, VCStream *s) {
     if (e || !d->io || AudioDeviceStart(d->sink,d->io)) { vcStop(d); return false; }
     return true;
 }
+
+bool vcStart(VCDevice *d, VCStream *s) { return startIO(d,s,false); }
+bool vcRendered(VCDevice *d) { return d && d->io && atomic_load(&d->rendered); }
 
 // Fail closed before exposing speech. Verify a very low-level synthetic
 // marker through this exact aggregate, without saving any input samples.
@@ -199,7 +211,7 @@ bool vcPilot(VCDevice *d) {
     if (!error && reader) {
         if (!AudioDeviceStart(d->dev,reader)) {
             usleep(150000);
-            if (vcStart(d,s)) {
+            if (startIO(d,s,true)) {
                 usleep(530000);
                 vcStop(d);
             }

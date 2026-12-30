@@ -64,6 +64,10 @@ public struct FirstTurn: Sendable {
     }
 
     // The decoder reports the first token, not the end of the wake word.
+    public func protectedLength(_ length: Int) -> Int {
+        SpeechBoundary.protectedLength(length, count: count) { pcm[(head + $0) % pcm.count] }
+    }
+
     public mutating func trigger(lookback: Int) -> Bool {
         guard stage == .standby, lookback > 0, lookback <= count else { return false }
         discard(count - lookback)

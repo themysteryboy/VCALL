@@ -14,5 +14,8 @@ jobs:
         run: |
           if ! grep -q 'kAXTrustedCheckOptionTargetBundleIdentifier' "$(xcrun --show-sdk-path)/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/Headers/AXUIElement.h"; then
             echo "VCALL_PRACTICE_ONLY=1" >> "$GITHUB_ENV"
+            echo "Practice-only SDK. Voice control excluded." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Full SDK build. Offline checks only." >> "$GITHUB_STEP_SUMMARY"
           fi
       - run: ./Tools/verify.sh

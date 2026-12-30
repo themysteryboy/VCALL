@@ -1,7 +1,7 @@
 """Synthetic question only. Compare the KWS-selected interval with FirstTurn's check."""
 import pathlib, subprocess, tempfile, wave, re, array, plistlib, sys
 root=pathlib.Path(__file__).resolve().parents[2]
-version=plistlib.loads((root/"Info.plist").read_bytes())["CFBundleShortVersionString"]
+version=plistlib.loads((root/"Info.plist").read_bytes())["VCALLRelease"]
 app=root/"Delivery"/version/"VCALL.app/Contents/MacOS/VCALL"
 marker=sys.argv[2:]==["--marker"]
 with tempfile.TemporaryDirectory() as tmp:

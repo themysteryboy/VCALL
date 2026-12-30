@@ -5,8 +5,14 @@ from concurrent.futures import ThreadPoolExecutor
 
 def synthesize(job):
     path, voice, text, speed = job
-    subprocess.run(['say', '-v', voice, '-r', str(speed), '-o', path, '--file-format=WAVE',
-                    '--data-format=LEI16@16000', text], check=True)
+    for attempt in range(3):
+        try:
+            subprocess.run(['say', '-v', voice, '-r', str(speed), '-o', path, '--file-format=WAVE',
+                    '--data-format=LEI16@16000', text], check=True, timeout=12)
+            return
+        except subprocess.TimeoutExpired:
+            if attempt == 2:
+                raise
 
 def generate(folder):
     jobs = []
@@ -40,7 +46,7 @@ def variant(source, kind):
     return target
 
 if __name__ == '__main__':
-    app = sys.argv[1] if len(sys.argv) > 1 else 'Delivery/0.13.0/VCALL.app/Contents/MacOS/VCALL'
+    app = sys.argv[1] if len(sys.argv) > 1 else 'Delivery/0.14.0-alpha.3/VCALL.app/Contents/MacOS/VCALL'
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
         generate(folder)

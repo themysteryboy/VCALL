@@ -45,6 +45,7 @@ private extension ShortcutResult {
 
 struct Panel: View {
     @Bindable var model: Controller
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("english") private var english = Locale.preferredLanguages.first?.hasPrefix("zh") != true
     @AppStorage("welcomeComplete") private var done = false
     let dismiss: () -> Void
@@ -80,6 +81,9 @@ struct Panel: View {
 
     private var hint: String {
         if let until = model.rest.until { return t("暂停至 ","Paused until ") + until.formatted(date: .omitted, time: .shortened) }
+        if wake.speaker != nil && !wake.speakerAvailable {
+            return t("请恢复内置麦和 Hey Chat，关闭整句练习，或关闭声纹筛选。","Use built-in mic, Hey Chat and disable full-sentence practice, or turn off the speaker filter.")
+        }
         if wake.relayEnabled && wake.mode == .off {
             return t("先在 ChatGPT 选择 VCALL Voice，然后选择「唤醒 Voice」。","Select VCALL Voice in ChatGPT, then choose Voice here.")
         }
@@ -126,6 +130,7 @@ struct Panel: View {
         if !model.snapshot.hasInput || (wake.mode == .voice && !model.snapshot.hasOutput) {
             return t("请检查系统音频设备。","Check system audio devices.")
         }
+        if wake.mode == .detect && wake.speaker?.ready == true { return t("练习已完成。再说一次测试筛选，或切换至唤醒 Voice。","Ready. Test in Practice or select Voice.") }
         if !wake.listening { return t(wake.status,"Preparing the microphone…") }
         if wake.mode == .detect {
             return wake.hits >= 3 ? t("已命中三次。若有误触发，可调至「严格」。","Three hits. Try Strict if you get false triggers.") :
@@ -137,10 +142,25 @@ struct Panel: View {
         return t("直接说唤醒词。通话中暂停监听，结束后自动恢复。","Say the phrase. Listening pauses during calls and resumes after.")
     }
 
+    private var signal: String {
+        if model.rest.blocked || model.micGuard.blocked { return "pause.circle.fill" }
+        switch model.phase {
+        case .starting, .possible: return "ellipsis.bubble.fill"
+        case .active: return "phone.fill"
+        case .unconfirmed: return "exclamationmark.triangle.fill"
+        default: return wake.listening ? "waveform.circle.fill" : "waveform"
+        }
+    }
+
     var body: some View {
         VStack(spacing: 14) {
             HStack {
-                Image(systemName: "waveform").font(.title2.bold()).foregroundStyle(.teal)
+                Image(systemName: signal).font(.title2.bold()).foregroundStyle(.teal)
+                    .frame(width: 26)
+                    .contentTransition(.symbolEffect(.replace))
+                    .symbolEffect(.bounce, options: .nonRepeating, value: reduceMotion ? 0 : wake.hits)
+                    .transaction { if reduceMotion { $0.disablesAnimations = true } }
+                    .accessibilityHidden(true)
                 Text("VCALL").font(.system(.title3, design: .rounded, weight: .bold))
                 Spacer()
                 Circle().fill(wake.listening ? Color.mint : model.phase == .unconfirmed ? .orange : .secondary).frame(width: 8, height: 8)
@@ -162,17 +182,34 @@ struct Panel: View {
             } else {
             switch model.page {
             case 0: home
-            case 1: settings
+            case 1:
+                ViewThatFits(in: .vertical) {
+                    settings.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { settings.padding(.trailing, 5) }
+                }.frame(maxHeight: 540)
             default: diagnostics
             }
             }
             Divider()
             HStack {
-                Text("0.13.0 beta").foregroundStyle(.secondary)
+                Text(Bundle.main.object(forInfoDictionaryKey: "VCALLRelease") as? String ?? "Development").foregroundStyle(.secondary)
                 Spacer()
                 Button(t("退出 VCALL","Quit VCALL")) { NSApp.terminate(nil) }.buttonStyle(.plain)
             }.font(.caption)
         }.padding(18).frame(width: 352).fixedSize(horizontal: false, vertical: true)
+        .onChange(of: model.permissionFlow.stage) { old, new in
+            // Keep help inline if the user has moved to a system dialog or another app.
+            model.accessHelp = old == .waiting && new == .help && NSApp.isActive &&
+                NSApp.keyWindow?.isVisible == true &&
+                (model.page == 2 || (model.page == 0 && wake.mode == .voice))
+        }
+        .alert(t("VCALL · 尚未确认授权","VCALL · Access not confirmed"), isPresented: Binding(get: { model.accessHelp }, set: { model.accessHelp = $0 })) {
+            Button(t("打开系统设置","Open Settings")) { model.openAccessSettings() }
+            Button(t("稍后","Later"), role: .cancel) {}
+        } message: {
+            Text(t("如果没看到系统弹窗，请点 ＋ 添加当前 VCALL，仅选择 ChatGPT。无需允许控制整台 Mac。",
+                   "If macOS didn’t prompt, use + to add this VCALL and select only ChatGPT. Leave full Mac control off."))
+        }
     }
 
     private var home: some View {
@@ -191,7 +228,7 @@ struct Panel: View {
                 Text(t("关闭","Off")).tag(WakeMode.off)
                 Text(t("仅识别","Practice")).tag(WakeMode.detect)
                 Text(t("唤醒 Voice","Voice")).tag(WakeMode.voice)
-                    .disabled(wake.continuous)
+                    .disabled(wake.continuous || (wake.speaker != nil && wake.speaker?.ready != true))
             }.pickerStyle(.segmented).labelsHidden().disabled(wake.checkingRelay)
             Text(hint).fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
             if let text = wake.transcript {
@@ -207,12 +244,36 @@ struct Panel: View {
             if case .cancelled(let reason) = model.lastTest, wake.mode == .voice {
                 Text(t(reason,ShortcutResult.cancelled(reason).english)).foregroundStyle(.orange)
             }
+            if let filter = wake.speaker {
+                Label(filter.ready ? t("声纹筛选中","Speaker filter active") :
+                      t("仅识别 · 单说 Hey Chat","Practice · Say Hey Chat alone") + "  \(filter.samples.count)/3",
+                      systemImage: "person.wave.2").foregroundStyle(.teal)
+                if wake.speakerRejected {
+                    Text(t("声音不清或不匹配，请再试。","Unclear or different voice. Try again.")).font(.caption)
+                }
+            } else if wake.mode == .detect && !wake.continuous && wake.phrase == .chat && wake.plan.contains(where: { $0.kind == .builtIn }) {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack {
+                        Label(t("个人校准","Personal tuning"), systemImage: "slider.horizontal.3")
+                        Spacer()
+                        Text("\(wake.examples.count) / 3").monospacedDigit()
+                    }
+                    ProgressView(value: Double(wake.examples.count), total: 3).tint(.teal)
+                    Text(t("用内置麦单说三次 Hey Chat。只保存发音节奏和音量。","Say Hey Chat alone three times on the built-in mic. Saves only timing and level."))
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button(t("使用这三次练习","Use these three samples")) { wake.savePractice() }
+                        .disabled(wake.examples.count != 3)
+                }.padding(12).background(.teal.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+            }
+            if wake.mode == .detect && wake.personal != nil {
+                Text(t("已保存 · 仅用于内置麦 Hey Chat","Saved for Hey Chat on built-in mic")).font(.caption).foregroundStyle(.teal)
+            }
             if let hit = wake.lastHit {
                 Text(t("最近命中  ","Last hit  ") + hit).font(.caption).foregroundStyle(.secondary)
             }
             if wake.mode != .off {
                 HStack {
-                    if wake.mode == .detect { Text(t("练习","Practice") + "  \(min(3,wake.hits)) / 3").monospacedDigit() }
+                    if wake.mode == .detect && wake.phrase != .chat { Text(t("练习","Practice") + "  \(min(3,wake.hits)) / 3").monospacedDigit() }
                     Spacer()
                     if model.rest.until != nil {
                         Button(t("恢复监听","Resume")) { model.pause(nil) }
@@ -262,7 +323,7 @@ struct Panel: View {
     }
 
     private var settings: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             if wake.relayEnabled {
                 Label(t("待机与通话 · Mac 内置麦","Standby and calls · Built-in mic"), systemImage: "mic.fill")
             } else {
@@ -273,6 +334,7 @@ struct Panel: View {
                     }
                     ForEach(wake.devices) { device in Text(device.name).tag(device.id) }
                 }
+                .disabled(wake.speaker != nil)
                 if wake.devices.contains(where: { $0.id == wake.preferred && $0.kind == .continuity }) {
                     Toggle(t("同时监听 Mac 内置麦","Include the built-in mic"), isOn: Binding(get: { wake.includeMac }, set: { wake.choose(wake.preferred, together: $0) }))
                 }
@@ -289,7 +351,7 @@ struct Panel: View {
             HStack {
                 TextField(t("2–4 个英文单词，至少 6 个字母","2–4 words, 6+ English letters"), text: $model.draft)
                 Button(t("应用","Apply")) { if let phrase = WakePhrase.parse(model.draft) { wake.select(phrase); model.draft = "" } }
-                    .disabled(WakePhrase.parse(model.draft) == nil)
+                    .disabled(wake.speaker != nil || WakePhrase.parse(model.draft) == nil)
             }
             Picker(t("灵敏度","Sensitivity"), selection: Binding(get: { wake.sensitivity }, set: { wake.tune($0) })) {
                 Text(t("严格","Strict")).tag(Sensitivity.strict)
@@ -321,7 +383,7 @@ struct Panel: View {
             if !wake.relayEnabled {
                 Toggle(t("其他应用使用麦克风时暂停监听","Pause when other apps use a mic"), isOn: $model.avoidBusyMic)
                 Toggle(t("整句练习（本机英文转写）","Full-sentence practice (English)"), isOn: Binding(get: { wake.continuous }, set: { wake.continuous = $0 }))
-                    .disabled(wake.mode != .off || wake.checkingRelay)
+                    .disabled(wake.speaker != nil || wake.mode != .off || wake.checkingRelay)
                 if wake.continuous {
                     Text(t("仅识别模式。使用 Mac 内置麦和系统已有的英文模型，文字显示 15 秒，不发送。","Practice only. Uses the built-in mic and installed US English model. Text disappears after 15 seconds. Nothing is sent."))
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -334,7 +396,25 @@ struct Panel: View {
                 Text(t("自动避让其他录音应用 · 提示音关闭","Other recording apps pause streaming · Cues off")).font(.caption)
             }
             Divider()
-            Toggle(t("下次启动恢复监听模式","Restore mode on launch"), isOn: Binding(get: { model.remember }, set: { model.remember = $0 })).disabled(wake.continuous || wake.relayEnabled)
+            Toggle(t("声纹筛选 · 实验","Speaker filter · Beta"), isOn: Binding(
+                get: { wake.speaker != nil }, set: { wake.filterSpeaker($0); model.saveMode() }))
+                .disabled(wake.mode != .off || (wake.speaker == nil && !wake.speakerAvailable))
+            Text(t("内置麦 · Hey Chat · 仅识别练习三次。关闭筛选或退出即清除。不能用于身份认证。",
+                   "Built-in mic · Practice Hey Chat 3 times. Off switch or quit clears templates. Not authentication."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Toggle(t("唤醒时展开最小化的 ChatGPT","Restore minimized ChatGPT on wake"),
+                   isOn: Binding(get: { wake.restoreWindow }, set: { wake.restoreWindow = $0 }))
+                .disabled(wake.mode != .off || (!wake.restoreWindow && model.access.mode != .targeted))
+            Text(t("实验功能 · 仅限单窗口，可能改变前台焦点。","Experimental · Single window only. May change focus."))
+                .font(.caption).foregroundStyle(.secondary)
+            if wake.personal != nil {
+                HStack {
+                    Label(t("已保存个人校准","Personal tuning saved"), systemImage: "checkmark.circle")
+                    Spacer()
+                    Button(t("删除","Forget")) { wake.forgetPractice() }.disabled(wake.mode == .voice)
+                }
+            }
+            Toggle(t("下次启动恢复监听模式","Restore mode on launch"), isOn: Binding(get: { model.remember }, set: { model.remember = $0 })).disabled(wake.continuous || wake.relayEnabled || wake.speaker != nil)
             Toggle(t("登录时启动","Launch at login"), isOn: Binding(get: { model.login == .enabled }, set: { model.loginChange($0) }))
             if model.loginFailed || model.login == .requiresApproval {
                 Text(t("请将应用移至应用程序目录并检查登录项。","Check Applications and Login Items.")).foregroundStyle(.orange).font(.caption)
@@ -344,7 +424,42 @@ struct Panel: View {
     }
 
     private var permission: some View {
-        Button(t("请求仅控制 ChatGPT","Request ChatGPT access")) { model.requestPermission() }.disabled(!model.canRequest)
+        VStack(alignment: .leading, spacing: 7) {
+            if model.permissionFlow.stage == .waiting {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(t("已请求，等待 macOS 授权…","Requested. Waiting for macOS…"))
+                }
+            } else {
+                if model.permissionFlow.stage == .help {
+                    Label(t("当前版本尚未获准","This build still needs access"),
+                          systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                    Text(t("没弹窗？在系统设置点 ＋，添加当前 VCALL，仅选择 ChatGPT。旧版的 Always 可能不适用。",
+                           "No prompt? Use + in System Settings to add this VCALL and choose only ChatGPT. An older copy may already say Always."))
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        Button(t("打开系统设置","Open Settings")) { model.openAccessSettings() }
+                            .buttonStyle(.borderedProminent)
+                        Button(t("定位当前版本","Show in Finder")) {
+                            NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                        }
+                    }
+                    Text("Privacy & Security → System & App Protection Override")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    if model.settingsFailed {
+                        Text(t("请手动打开系统设置。","Please open System Settings manually."))
+                    }
+                }
+                Button(model.permissionFlow.stage == .help ? t("再次请求","Request again") :
+                       t("请求仅控制 ChatGPT","Request ChatGPT access")) {
+                    model.requestPermission()
+                }.disabled(!model.canRequest)
+                if !model.canRequest {
+                    Text(model.phase == .offline ? t("请先打开 ChatGPT。","Open ChatGPT first.") :
+                        t("请等待 ChatGPT 空闲。","Wait until ChatGPT is idle.")).font(.caption)
+                }
+            }
+        }
     }
 
     private var diagnostics: some View {
@@ -367,7 +482,6 @@ struct Panel: View {
                 Text(t("测试会真实呼叫。请先关闭监听并切至对应应用。","Tests start real calls. Turn listening off and focus the indicated app.")).font(.caption)
             } else if model.access.mode == .needsTarget {
                 permission
-                Text(t("若未弹窗，请在系统的保护覆盖设置中仅允许 ChatGPT。","If no prompt appears, allow only ChatGPT in System & App Protection Override.")).font(.caption)
             } else {
                 Text(t("未获得限定授权，自动发键停用。请勿扩大权限。","Scoped access unavailable. Automatic keys disabled. Do not broaden access."))
             }
@@ -385,6 +499,9 @@ struct Panel: View {
                         Text(t("发键 → 观察到双信号","Shortcut → both signals") + "  \(observed) ms")
                     }
                 }.font(.caption).monospacedDigit()
+            }
+            if let issue = wake.relayProblem {
+                Text(issue).font(.caption).foregroundStyle(.orange)
             }
             if let error = wake.lastError { Text(t(error,"Check microphone access, device and model.")).foregroundStyle(.orange) }
         }.frame(maxWidth: .infinity, alignment: .leading)

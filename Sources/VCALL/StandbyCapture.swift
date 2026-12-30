@@ -21,8 +21,10 @@ extension StandbyInput {
 
 // AVFoundation calls and decoder state are confined to this input's serial queue.
 final class StandbyCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
-    enum Event: Sendable { case utterance([Float]), samples(Int32, Int), hit(Double), failure(String) }
+    enum Event: Sendable { case utterance([Float]), samples(Int32, Int, Bool), rejected, hit(Double, PracticeSample?, VoicePrint?), failure(String) }
     let input: StandbyInput
+    private let speaker: SpeakerFilter?
+    private let tuning: PersonalTuning?
     private let relay: VoiceStream?
     private var buffer: FirstTurn?
     private var collecting = false
@@ -34,7 +36,9 @@ final class StandbyCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelega
     private var lastReport = 0.0
     private var finished = false
 
-    init(_ input: StandbyInput, continuous: Bool = false, relay: VoiceStream? = nil, notify: @escaping @Sendable (Event) -> Void) {
+    init(_ input: StandbyInput, continuous: Bool = false, relay: VoiceStream? = nil, tuning: PersonalTuning? = nil, speaker: SpeakerFilter? = nil, notify: @escaping @Sendable (Event) -> Void) {
+        self.speaker = speaker
+        self.tuning = tuning
         self.relay = relay
         buffer = continuous ? FirstTurn() : nil
         self.input = input
@@ -53,7 +57,7 @@ final class StandbyCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelega
             return finish(.failure("无法打开指定麦克风"))
         }
         guard let model = KeywordSpotter(tokens, sensitivity: sensitivity) else { return finish(.failure("模型加载失败")) }
-        decoder = StreamingDetector(model, quick: tokens == WakePhrase.chat.tokens)
+        decoder = StreamingDetector(model, quick: tokens == WakePhrase.chat.tokens, tuning: tuning, speaker: speaker)
         let capture = AVCaptureSession()
         let audio = AVCaptureAudioDataOutput()
         audio.audioSettings = [AVFormatIDKey: kAudioFormatLinearPCM,
@@ -106,7 +110,7 @@ final class StandbyCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelega
         let frames = sample.numSamples
         guard frames > 0 else { return }
         let rate = Int32(f.mSampleRate)
-        guard (buffer == nil && relay == nil) || rate == 16000 else { return finish(.failure("连续模式需要 16 kHz")) }
+        guard (buffer == nil && relay == nil && speaker == nil) || rate == 16000 else { return finish(.failure("连续模式需要 16 kHz")) }
         func process(_ pcm: UnsafeBufferPointer<Float>) -> Bool {
             let hit = decoder?.accept(pcm, rate: rate) ?? false
             if let relay {
@@ -140,11 +144,17 @@ final class StandbyCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelega
         guard let matched else { return finish(.failure("不支持的麦克风格式")) }
         guard !finished else { return }
         let now = ProcessInfo.processInfo.systemUptime
+        if decoder?.rejected == true {
+            relay?.discardRejectedInput()
+            guard let fresh = decoder?.rearmed() else { return finish(.failure("声纹筛选重置失败")) }
+            decoder = fresh
+            notify(.rejected)
+        }
         if buffer?.stage == .stopped { return finish(.failure("连续语音缓冲失败")) }
         if matched {
-            guard buffer != nil || relay != nil else { return finish(.hit(now)) }
+            guard buffer != nil || relay != nil else { return finish(.hit(now, decoder?.practiceSample, decoder?.signature)) }
             collecting = true
-            notify(.hit(now))
+            notify(.hit(now, decoder?.practiceSample, decoder?.signature))
             decoder = nil
         }
         if buffer?.ended == true, let audio = buffer?.take() {
@@ -154,7 +164,7 @@ final class StandbyCapture: NSObject, AVCaptureAudioDataOutputSampleBufferDelega
         }
         if now - lastReport >= 1.5 {
             lastReport = now
-            notify(.samples(rate, frames))
+            notify(.samples(rate, frames, decoder?.settled == true))
         }
     }
 }

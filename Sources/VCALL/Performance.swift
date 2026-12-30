@@ -13,7 +13,27 @@ enum Performance {
         return Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
     }
 
-    static func load(_ path: String, fast: Bool) throws {
+    static func soak(_ path: String) throws {
+        guard let decoder = KeywordSpotter(WakePhrase.chat.tokens) else { throw CocoaError(.fileReadUnknown) }
+        let listener = StreamingDetector(decoder, quick: true)
+        let cycle = (0..<1600).map { Float(0.008) * sin(2 * Float.pi * 90 * Float($0) / 16000) }
+        let blocks = stride(from: 0, to: cycle.count, by: 160).map { Array(cycle[$0..<$0+160]) }
+        var settled = 0
+        let start = clock()
+        for i in 0..<360000 {
+            if blocks[i % blocks.count].withUnsafeBufferPointer({listener.accept($0, rate: 16000)}) {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            if listener.settled { settled += 1 }
+        }
+        print("Simulated hour, fan frames settled", settled, "CPU ms", Double(clock()-start)*1000/Double(CLOCKS_PER_SEC))
+        guard settled > 359000, try audio(URL(fileURLWithPath: path)).withUnsafeBufferPointer({
+            listener.accept($0, rate: 16000)
+        }) else { throw CocoaError(.fileReadCorruptFile) }
+        print("Wake after noise passed")
+    }
+
+    static func load(_ path: String, fast: Bool, speaker: Bool = false) throws {
         let samples = try audio(URL(fileURLWithPath: path))
         guard samples.count >= 160, let decoder = KeywordSpotter(WakePhrase.chat.tokens) else {
             throw CocoaError(.fileReadUnknown)
@@ -29,7 +49,7 @@ enum Performance {
         let speech = stride(from: 0, through: samples.count - 160, by: 160).map { Array(samples[$0..<$0+160]) }
         for kind in ["steady", "sparse", "continuous"] {
             guard decoder.restart() else { throw CocoaError(.fileReadUnknown) }
-            let detector = StreamingDetector(decoder, quick: true)
+            let detector = StreamingDetector(decoder, quick: true, speaker: speaker ? SpeakerFilter() : nil)
             let start = clock()
             var hits = 0
             for i in 0..<6000 {

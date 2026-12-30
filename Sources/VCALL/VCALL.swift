@@ -36,6 +36,44 @@ final class VCall: NSObject, NSApplicationDelegate {
             RunLoop.main.run()
             return
         }
+        if args.count == 3, args[1] == "--soak" {
+            do { try Performance.soak(args[2]); return } catch { print(error); exit(1) }
+        }
+        if args.count >= 6, args[1] == "--check-speaker" {
+            do {
+                guard let shared = KeywordSpotter(WakePhrase.chat.tokens) else { exit(2) }
+                var filter = SpeakerFilter()
+                for (index, file) in args.dropFirst(2).enumerated() {
+                    var value: VoicePrint?
+                    var elapsed: UInt64 = 0
+                    let hit = try Offline.checkTurn(file, phrase: "Hey Chat", speaker: filter, shared: shared, measured: {
+                        value = $0.signature
+                        elapsed = $0.verificationNS
+                    }) != nil
+                    if index < 3 {
+                        guard hit, let value, filter.enroll(value) else {
+                            print("Enrollment failed", index, elapsed == 0 ? "keyword" : value == nil ? "unclear" : "inconsistent")
+                            exit(1)
+                        }
+                    } else {
+                        print("Trial", index-3, hit ? "pass" : elapsed == 0 ? "miss" : value == nil ? "unclear" : "reject", elapsed)
+                    }
+                }
+                return
+            } catch { print(error); exit(2) }
+        }
+        if args.count == 6, args[1] == "--check-profile" {
+            do {
+                var examples = [PracticeSample]()
+                for file in args[2...4] {
+                    _ = try Offline.checkTurn(file, phrase: "Hey Chat", sample: { examples.append($0) })
+                }
+                guard let tuning = PersonalTuning(examples),
+                      try Offline.checkTurn(args[5], phrase: "Hey Chat", tuning: tuning) != nil else { exit(1) }
+                print("Personal tuning verified locally")
+                return
+            } catch { print(error); exit(2) }
+        }
         if args.count == 4, args[1] == "--check-turn" {
             do { exit(try Offline.checkTurn(args[2], phrase: args[3]) != nil ? 0 : 1) }
             catch { print(error); exit(2) }
@@ -51,8 +89,8 @@ final class VCall: NSObject, NSApplicationDelegate {
             RunLoop.main.run()
             return
         }
-        if args.count == 4, args[1] == "--load", ["old", "new"].contains(args[2]) {
-            do { try Performance.load(args[3], fast: args[2] == "new"); return } catch { print(error); exit(1) }
+        if args.count == 4, args[1] == "--load", ["old", "new", "speaker"].contains(args[2]) {
+            do { try Performance.load(args[3], fast: args[2] != "old", speaker: args[2] == "speaker"); return } catch { print(error); exit(1) }
         }
         if args.count == 3, args[1] == "--perf" {
             do { try Performance.run(args[2]); return } catch { print(error); exit(1) }
@@ -100,12 +138,24 @@ final class VCall: NSObject, NSApplicationDelegate {
             RunLoop.main.run()
             return
         }
-        if args.count == 3 && ["--render", "--render-settings"].contains(args[1]) {
-            if args[1] == "--render-settings" {
+        if args.count == 3 && ["--render", "--render-settings", "--render-speaker"].contains(args[1]) {
+            if args[1] != "--render" {
                 UserDefaults.standard.setVolatileDomain(["english": false, "cueTiming": "trigger",
                     "avoidBusyMic": true, "welcomeComplete": true], forName: UserDefaults.argumentDomain)
             }
-            do { try Offline.render(args[2], continuous: args[1] == "--render-settings"); return } catch { print(error); exit(1) }
+            do {
+                if args[1] == "--render-speaker" {
+                    let controller = Controller()
+                    controller.wake.filterSpeaker(true)
+                    guard controller.wake.speaker != nil else { exit(3) }
+                    controller.wake.setMode(.voice)
+                    guard controller.wake.mode == .off else { exit(4) }
+                    try Offline.render(args[2], using: controller)
+                    controller.wake.filterSpeaker(false)
+                    guard controller.wake.speaker == nil else { exit(5) }
+                } else { try Offline.render(args[2], continuous: args[1] == "--render-settings") }
+                return
+            } catch { print(error); exit(1) }
         }
         if args.count == 5 && args[1] == "--recognize" {
             do {
@@ -195,7 +245,7 @@ final class VCall: NSObject, NSApplicationDelegate {
         guard !args.dropFirst().contains(where: { $0.hasPrefix("--") }) else { exit(64) }
         let application = NSApplication.shared
         if let id = Bundle.main.bundleIdentifier,
-           let other = [id, "local.vcall.desktop"].flatMap({ NSRunningApplication.runningApplications(withBundleIdentifier: $0) })
+           let other = [id, "local.vcall.desktop", "local.vcall.publicbeta"].flatMap({ NSRunningApplication.runningApplications(withBundleIdentifier: $0) })
             .first(where: { !$0.isTerminated && $0.processIdentifier != getpid() }) {
             let alert = NSAlert()
             alert.messageText = "VCALL 已在运行 · Already running"
@@ -256,6 +306,7 @@ final class VCall: NSObject, NSApplicationDelegate {
     }
     func applicationWillTerminate(_ notification: Notification) { model.wake.configureRelay(false) }
 
+    private var lastIcon = ""
     private var last: CallGate.Phase?
     private var refreshing = false
     private var needsRefresh = false
@@ -281,6 +332,7 @@ final class VCall: NSObject, NSApplicationDelegate {
                 item.button?.title = " VCALL"
                 item.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "VCALL")
                 item.button?.toolTip = "VCALL"
+                lastIcon = ""
                 last = .unknown
             }
             return
@@ -294,14 +346,23 @@ final class VCall: NSObject, NSApplicationDelegate {
             } else if model.awaitingSignals || model.wake.collecting || model.wake.relaying {
                 schedule(after: 0.15)
             } else {
-                schedule(after: model.wake.listening && !popover.isShown ? 1.15 : 0.75)
+                schedule(after: StandbyPolicy.interval(quiet: model.wake.quietStandby,
+                    guarded: model.avoidBusyMic || model.wake.relayEnabled,
+                    listening: model.wake.listening, visible: popover.isShown))
             }
         }
-        let title = model.wake.listening ? " VCALL •" : " VCALL"
+        let title = " VCALL"
         if item.button?.title != title { item.button?.title = title }
-        guard last != model.phase else { return }
+        let icon: String
+        switch model.phase {
+        case .active: icon = "phone.fill"
+        case .starting, .possible: icon = "ellipsis.bubble.fill"
+        case .unconfirmed: icon = "exclamationmark.triangle"
+        default: icon = model.wake.listening ? "waveform.circle.fill" : "waveform"
+        }
+        guard last != model.phase || lastIcon != icon else { return }
         last = model.phase
-        let icon = model.phase == .active ? "waveform.circle.fill" : "waveform"
+        lastIcon = icon
         item.button?.image = NSImage(systemSymbolName: icon, accessibilityDescription: model.phase.title)
         item.button?.imagePosition = .imageLeading
         item.button?.toolTip = "VCALL · " + model.phase.title
@@ -320,6 +381,7 @@ final class VCall: NSObject, NSApplicationDelegate {
             host.sizingOptions = [.preferredContentSize]
             popover.contentViewController = host
         }
+        model.refreshPermission()
         model.refreshLogin()
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         Task { await refresh() }

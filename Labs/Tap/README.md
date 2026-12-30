@@ -33,4 +33,8 @@ unlink .build/tap/fixture.f32
 
 先运行 ./build.sh 和 sh Labs/Tap/build.sh，再用前面的 fixture.py 生成 fixture.f32，执行 .build/tap/TapLab.app/Contents/MacOS/TapLab bridge。此命令用正式队列、静音输出和聚合设备，接收端是独立 AVFoundation 进程。实验构建使用 VCALL_SYNTHETIC_TEST，在静音判断之后衰减合成信号。不要用它处理私人音频。结束后删除合成文件。正式 App 的 --check-relay 参数接收一个已存在的本地输出目录，使用微弱测试音检查本机回路，渲染三个面板后移除设备，不触发 Voice。
 
-0.13 的 bridge 使用快速时序。bridge-compatible 使用旧时序。执行 sh Labs/Tap/build.sh 和 python3 Labs/Tap/fixture.py .build/tap/fixture.f32 --marker 后，可运行 python3 Labs/Tap/timing.py 比较两种时序。保持 VCALL 连续唤醒关闭，确保没有其他实例占用同一设备。测试结束删除合成文件。计时起点是检测到聚合设备运行，终点是独立 AVFoundation 进程收到首个有效信号。没有启动 ChatGPT。
+### 0.13.0-rc.1 回路压力测试
+
+关闭 VCALL 连续唤醒，确认没有应用使用测试设备。先运行 `./build.sh` 和 `sh Labs/Tap/build.sh`，再从项目根目录运行 `python3 Labs/Tap/timing.py --pairs 15`。脚本生成并清理专用合成样本，已有 fixture.f32 时会退出。每轮先执行与应用相同的静音自检，再检查独立 AVFoundation 接收进程的波形、首帧延迟、设备清理和默认路由。任意一轮异常都会使测试失败。设备无法清理或默认路由变化时立即停止。
+
+计时从观察到聚合输入运行开始，至收到首个有效信号结束。两种时序交替测试。这里没有启动 ChatGPT，也没有模拟真实会话的全部状态检测。

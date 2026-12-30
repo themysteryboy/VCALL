@@ -43,11 +43,13 @@ enum Offline {
 
 extension Offline {
     // Replays a capture trace through the real recognizer. No device or keyboard access.
-    static func checkTurn(_ path: String, phrase: String) throws -> [Float]? {
-        guard let phrase = WakePhrase.parse(phrase), let model = KeywordSpotter(phrase.tokens) else {
+    static func checkTurn(_ path: String, phrase: String, tuning: PersonalTuning? = nil,
+                          speaker: SpeakerFilter? = nil, shared: KeywordSpotter? = nil, measured: ((StreamingDetector) -> Void)? = nil,
+                          sample: ((PracticeSample) -> Void)? = nil) throws -> [Float]? {
+        guard let phrase = WakePhrase.parse(phrase), let model = shared ?? KeywordSpotter(phrase.tokens), shared == nil || model.restart() else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let detector = StreamingDetector(model, quick: phrase == .chat)
+        let detector = StreamingDetector(model, quick: phrase == .chat, tuning: tuning, speaker: speaker)
         let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
         guard file.processingFormat.sampleRate == 16000, (1...192000).contains(file.length),
               let block = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 511) else {
@@ -64,11 +66,20 @@ extension Offline {
             original.append(contentsOf: samples)
             turn.append(samples)
             let hit = turn.stage == .standby && detector.accept(samples, rate: 16000)
+            if hit || detector.rejected { measured?(detector) }
+            if detector.rejected {
+                guard relay.raw == nil, let fresh = detector.rearmed(), !fresh.rejected,
+                      fresh.signature == nil else { throw CocoaError(.fileReadCorruptFile) }
+                return nil
+            }
             guard relay.feed(samples, hit: hit, lookback: detector.lookback) else { throw CocoaError(.fileReadCorruptFile) }
             if hit {
-                guard let length = detector.lookback, turn.trigger(lookback: length) else {
+                guard let estimate = detector.lookback else { throw CocoaError(.fileReadCorruptFile) }
+                let length = turn.protectedLength(estimate)
+                guard turn.trigger(lookback: length) else {
                     throw CocoaError(.fileReadCorruptFile)
                 }
+                if let value = detector.practiceSample { sample?(value) }
                 start = original.count - length
                 print("Hit at", original.count, "first token", start)
             }

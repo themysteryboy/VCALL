@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 import subprocess, sys, re, wave
 from perf import synthesize
 
-versions = sys.argv[1:] or ['0.12.0', '0.13.0']
+versions = sys.argv[1:] or ['0.14.0-alpha.1', '0.14.0-alpha.3']
 with TemporaryDirectory() as tmp:
     wav = Path(tmp)/'test.wav'
     for voice in ['Samantha', 'Eddy (English (US))', 'Flo (English (US))']:

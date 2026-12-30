@@ -12,7 +12,20 @@ public struct AcousticGate {
     private var previewed = false
     private var tried = false
     private var peak: Float = 0
-    public init() {}
+    private let tuning: PersonalTuning?
+    public init(tuning: PersonalTuning? = nil) {
+        self.tuning = tuning?.valid == true ? tuning : nil
+    }
+    public var peakLevel: Float { peak }
+    public var settled: Bool { age == 0 && !cold }
+    private var blockPeak: Float = 0
+    private var steadyLimit: Float = 0.004
+
+    // Only review sustained speech once. Never extend a quiet endpoint.
+    public var runningPhrase: Bool { age == (tuning?.reviewFrame ?? 130) && quiet == 0 && peak > 0.005 }
+    public var recoveryPoint: Bool {
+        age < 201 && age - quiet >= 40 && quiet == 12 && tried
+    }
 
     public mutating func step(rms: Float) -> Step {
         // The minimum over adjacent half-second blocks follows a steady fan
@@ -21,17 +34,24 @@ public struct AcousticGate {
         // decoder for ~1.35 s before the first minimum was available.
         if cold {
             cold = false
-            if rms < 0.001 { floor = rms }
+            if rms < 0.004 { floor = rms }
         }
         minimum = min(minimum, rms)
+        blockPeak = max(blockPeak, rms)
         frames += 1
         if frames == 50 {
             floor = min(previous, minimum)
+            // Higher floors are safe only after two consecutive, stable
+            // half-seconds. Speech dynamics immediately reopen the detector.
+            if floor >= 0.003, floor <= 0.01, blockPeak < floor * 1.28, previous.isFinite {
+                steadyLimit = min(0.012, floor * 1.35)
+            } else { steadyLimit = 0.004 }
+            blockPeak = 0
             previous = minimum
             minimum = .infinity
             frames = 0
         }
-        let threshold = min(0.004, max(0.00025, floor * 1.7))
+        let threshold = min(steadyLimit, max(tuning?.onsetFloor ?? 0.00025, floor * 1.7))
         if rms < floor { floor = rms }
         if age == 0 {
             guard rms >= threshold else { return .keep }

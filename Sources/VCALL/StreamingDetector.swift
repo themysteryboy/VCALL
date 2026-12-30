@@ -1,10 +1,16 @@
 import CallState
 import Accelerate
+import Dispatch
 
 /// Confined to one capture queue. Buffers are bounded and never leave this process.
 final class StreamingDetector {
     private let model: KeywordSpotter
-    private var gate = AcousticGate()
+    private let tuning: PersonalTuning?
+    private var gate: AcousticGate
+    var settled: Bool { gate.settled }
+    var practiceSample: PracticeSample? {
+        PracticeSample(span: model.tokenSpan ?? 0, level: gate.peakLevel)
+    }
     private var frame = [Float](repeating: 0, count: 160)
     private var streamSamples = 0
     private(set) var lookback: Int?
@@ -13,16 +19,37 @@ final class StreamingDetector {
     private var cursor = 0
     private var stored = 0
     private var prefix: [Float] = []
-    private var speculative = false
+    private var reviewing = false
+    private var recoveredOnset: Int?
+    private var rumble: RumbleFilter?
+    private var filtered = [Float](repeating: 0, count: 160)
+    private var lead = 0
+    private let speaker: SpeakerFilter?
+    private var history: FirstTurn?
+    private(set) var rejected = false
+    private(set) var signature: VoicePrint?
+    private(set) var verificationNS: UInt64 = 0
     private let quick: Bool
     private static let tail = [Float](repeating: 0, count: 12_800)
 
-    init(_ model: KeywordSpotter, quick: Bool) {
+    init(_ model: KeywordSpotter, quick: Bool, tuning: PersonalTuning? = nil, speaker: SpeakerFilter? = nil) {
+        self.tuning = tuning
+        self.speaker = speaker
+        gate = AcousticGate(tuning: tuning)
         self.model = model
         self.quick = quick
     }
 
+    // A mismatch should not reopen the microphone or reload ONNX weights.
+    func rearmed() -> StreamingDetector? {
+        guard rejected, let speaker, model.restart() else { return nil }
+        return StreamingDetector(model, quick: quick, tuning: tuning, speaker: speaker)
+    }
+
     func accept(_ pcm: UnsafeBufferPointer<Float>, rate: Int32) -> Bool {
+        if speaker != nil {
+            guard rate == 16000, !rejected else { rejected = true; return false }
+        }
         guard rate == 16000 else { return model.accept(pcm, rate: rate) }
         var index = 0
         while index < pcm.count {
@@ -47,8 +74,24 @@ final class StreamingDetector {
     }
 
     private func matched(remainder: Int) -> Bool {
-        if let onset = model.onset, onset <= streamSamples {
+        defer { recoveredOnset = nil }
+        if let onset = recoveredOnset ?? model.onset, onset <= streamSamples {
             lookback = streamSamples - onset + remainder
+        }
+        if let speaker {
+            let start = DispatchTime.now().uptimeNanoseconds
+            defer { verificationNS = DispatchTime.now().uptimeNanoseconds - start }
+            guard let lookback, let count = history?.count, lookback > remainder,
+                  lookback - remainder <= count, history?.trigger(lookback: count) == true,
+                  let raw = history?.take() else { rejected = true; return false }
+            let offset = count - (lookback - remainder)
+            let clean = NoiseReview.clean(raw, lead: min(lead, offset)) ?? raw
+            guard let value = VoicePrint(Array(clean.dropFirst(max(0, offset-2560)).prefix(10400))) else {
+                rejected = true
+                return false
+            }
+            signature = value
+            if speaker.ready && !speaker.accepts(value) { rejected = true; return false }
         }
         return true
     }
@@ -66,36 +109,84 @@ final class StreamingDetector {
             stored = min(pre.count, stored + 160)
             return false
         case .open:
-            speculative = quick
+            reviewing = quick
             prefix.removeAll(keepingCapacity: true)
             if stored == pre.count { prefix.append(contentsOf: pre[cursor...]) }
             prefix.append(contentsOf: pre[..<cursor])
+            lead = stored
             stored = 0
             cursor = 0
             streamSamples = prefix.count
+            if speaker != nil {
+                history = FirstTurn()
+                prefix.withUnsafeBufferPointer { history?.append($0) }
+            }
+            rumble = quick ? RumbleFilter(prefix) : nil
+            if var filter = rumble {
+                for i in prefix.indices { prefix[i] = filter.apply(prefix[i]) }
+                rumble = filter
+            }
             if !prefix.isEmpty, model.accept(prefix, rate: 16000) { return true }
         case .close:
+            history = nil
             prefix.removeAll(keepingCapacity: false)
-            speculative = false
+            reviewing = false
             _ = model.restart()
             return false
         default: break
         }
+        history?.append(frame)
+        if var filter = rumble {
+            for i in frame.indices { filtered[i] = filter.apply(frame[i]) }
+            rumble = filter
+            return filtered.withUnsafeBufferPointer { decode($0, step: step) }
+        }
+        return decode(frame, step: step)
+    }
+
+    private func decode(_ frame: UnsafeBufferPointer<Float>, step: AcousticGate.Step) -> Bool {
         streamSamples += 160
         if model.accept(frame, rate: 16000) { return true }
-        guard speculative else { return false }
+        guard reviewing else { return false }
         if prefix.count >= 38240 {
-            speculative = false
+            reviewing = false
             prefix.removeAll(keepingCapacity: false)
             return false
         }
         prefix.append(contentsOf: frame)
+        if gate.runningPhrase {
+            // Different frame boundaries can resolve a consonant masked by
+            // the next word. Only revisit the opening once, never the live queue.
+            reviewing = false
+            defer { prefix.removeAll(keepingCapacity: false) }
+            for shift in [960, 1600] {
+                let input = shift == 1600 ? NoiseReview.clean(prefix, lead: lead) ?? prefix : prefix
+                if let index = model.review(input, leading: shift) {
+                    recoveredOnset = index
+                    return true
+                }
+            }
+            return false
+        }
+        if gate.recoveryPoint {
+            if let clean = NoiseReview.clean(prefix, lead: lead) {
+                reviewing = false
+                prefix.removeAll(keepingCapacity: false)
+                recoveredOnset = model.review(clean, leading: 0, trailing: Self.tail)
+                return recoveredOnset != nil
+            }
+            guard let alternate = PhraseRecovery.samples(prefix) else { return false }
+            reviewing = false
+            prefix.removeAll(keepingCapacity: false)
+            if let index = model.review(alternate.pcm, leading: 0, trailing: Self.tail),
+               let original = alternate.originalOffset(index) {
+                recoveredOnset = original
+                return true
+            }
+            return false
+        }
         guard step == .checkEnd || step == .preview else { return false }
-        // Let the same decoder evaluate an isolated phrase immediately. A pause
-        // inside a word must not erase the real stream if this attempt misses.
-        speculative = step == .preview
         if model.accept(Self.tail, rate: 16000) { return true }
-        defer { if !speculative { prefix.removeAll(keepingCapacity: false) } }
         guard model.restart() else { return false }
         return model.accept(prefix, rate: 16000)
     }

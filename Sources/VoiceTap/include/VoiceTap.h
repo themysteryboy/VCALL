@@ -14,6 +14,7 @@ uint32_t vcDeviceID(VCDevice *);
 bool vcRunning(VCDevice *);
 bool vcHealthy(VCDevice *);
 bool vcStart(VCDevice *, VCStream *);
+bool vcRendered(VCDevice *);
 void vcStop(VCDevice *);
 // Only reads our own tap-only aggregate. Never opens the hardware microphone.
 bool vcPilot(VCDevice *);

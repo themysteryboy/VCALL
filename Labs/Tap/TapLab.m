@@ -430,6 +430,10 @@ static int bridge(BOOL compatible) {
     @try {
         usleep(500000);
         if (!stream || !vcHealthy(d) || vcRunning(d) || length%3) return 12;
+        // Mirror VerifiedDevice: the real app primes and verifies this device before use.
+        if (!vcPilot(d)) { puts("pilot failed"); return 18; }
+        for (int i=0;i<100 && vcRunning(d);i++) usleep(10000);
+        if (vcRunning(d) || !vcHealthy(d)) return 19;
         float source[64000];
         for (unsigned i=0;i<length/3;i++) source[i]=testPCM[i*3+2]*16384.f;
         float silence[3200]={0};
@@ -455,10 +459,12 @@ static int bridge(BOOL compatible) {
             usleep(100000);
         }
         usleep(120000);
+        printf("beforeStop=%d\n",vcRendered(d));
         vcStop(d);
         for(int i=0;i<60 && child.running;i++) usleep(50000);
         if (!child.running && !vcPending(stream)) result=child.terminationStatus;
     } @finally {
+        printf("rendered=%d pending=%u\n",vcRendered(d),stream?vcPending(stream):0);
         if (child.running) [child terminate];
         vcClose(d);
         vcStreamFree(stream);

@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 ./prepare-kws.sh
 swift build -c release
 bin=$(swift build -c release --show-bin-path)
-version=$(plutil -extract CFBundleShortVersionString raw Info.plist)
+version=$(plutil -extract VCALLRelease raw Info.plist)
 app="$PWD/Delivery/$version/VCALL.app"
 mkdir -p "$app/Contents/MacOS"
 cp Info.plist "$app/Contents/Info.plist"

@@ -1,6 +1,18 @@
+## Speaker filter in 0.14.0-alpha.2
+
+Optional, disabled at launch. While on, a second rolling buffer of up to 2.4 seconds exists in memory during candidate speech. A hit can use up to 650 ms around the estimated onset, including up to 160 ms before it and possibly the start of a question, to compute a spectral profile. This does not change the separate Voice relay boundary. Practice keeps three derived profiles in memory. Treat them as sensitive. Disable the filter or quit to discard them. Switching listening to Off alone retains them. Restoring listening automatically on next launch is suppressed while the filter is enabled. No audio or profile file is created by the filter.
+
+Practice privately. Other people or a recording could be enrolled, and similar voices or replays may pass. This applies to automatic wake attempts only. Manual shortcuts and ChatGPT's own controls remain independent. There is no identity or liveness guarantee. The filter needs no extra OS permission.
+
+## Preview 0.14.0
+
+Practice can retain up to three recent timing and level pairs in memory. Saving a profile stores only the two medians in the preview app preferences. It is applied to Hey Chat on the built-in mic. It does not identify speakers. Use Forget in Settings to delete it. The optional minimized-window action checks the ChatGPT window type and state and can unminimize one window after a wake. It may bring the window into view. No global keyboard permission is requested.
+
+Continuous Voice may include up to 60 ms before the estimated first token when adjacent samples exceed the level threshold. This can include nearby sounds. The total history is still bounded to 2.4 seconds.
+
 # Privacy
 
-Listening starts off. When enabled, the microphone stays active and macOS may display its indicator. Local decoding keeps a short prefix in memory, up to about 2.4 seconds for fast endpoint checks. VCALL does not save recordings, upload standby audio or send analytics. A mistaken wake can start a real ChatGPT call. Disable listening during private conversations.
+Listening starts off. When enabled, the microphone stays active and macOS may display its indicator. Local decoding keeps a short prefix in memory, up to about 2.4 seconds for fast endpoint checks. For Hey Chat, short detector-only rechecks may adjust level, timing or silence in memory. The Voice queue uses the original samples. VCALL does not save recordings, upload standby audio or send analytics. A mistaken wake can start a real ChatGPT call. Disable listening during private conversations.
 
 VCALL reads audio hardware and process activity, window levels and minimized state. Its optional developer probe reads ChatGPT accessibility control metadata. Diagnostics may include personal device names. Do not share unredacted logs. Preferences include the selected input identifier, phrase, sensitivity, language and optional startup behavior. Live audio is handled by ChatGPT under its own settings and policies. Building from source downloads dependencies from GitHub.
 

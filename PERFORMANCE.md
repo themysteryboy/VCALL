@@ -1,3 +1,59 @@
+# 0.14.0-alpha.2 · Local preview
+
+The detector checks 256 ms of background at acoustic onset. It applies a 150 Hz high-pass to persistent low-frequency noise. An existing retry can use spectral subtraction when noise is steady. A lower threshold regressed the low-background fixture from 32/36 to 24/36 during development. Restricting subtraction restored 32/36. Voice gets original PCM. See [Boll on spectral subtraction](https://s3-us-west-1.amazonaws.com/ptab-filings/IPR2017-00626/1009#page=1).
+
+The optional phrase-dependent filter compares log-band shapes from energetic frames in both directions. It discards the worst quarter of frame matches and requires agreement with two of three templates. It uses Accelerate only after a keyword candidate, with no extra model. See [text-dependent verification](https://www.sciencedirect.com/science/article/abs/pii/S0167639316302151) for background.
+
+Tools/room.py on alpha.1 and alpha.2 gave 9 → 10 of 12 fan hits, 11/12 quiet and 11/12 hiss in both. False hits remained 2/36. Tools/perf.py gave 36/36 clean, 32/36 low background, 32/36 with a 200 ms gap and 24/36 very soft. Tools/continuous.py matched 18/18 Hey Chat questions and 9/9 Hello World, plus 2 false hits on 9 Hey Chad questions. These test local detection, endpoint and original sample continuity. No ChatGPT call was made.
+
+Run python3 -B Tools/speakers.py PATH_TO_EXECUTABLE and repeat with --challenge and --validation individually. Each uses macOS synthetic voices, three enrollment rates and three other utterance/rate pairs in quiet, hum and hiss. Four of eight voices failed to trigger the keyword on the first enrollment prompt. The first two suites informed tuning. The third uses a new phrase continuation and speeds with the same voices after threshold selection.
+
+| Set | Enrolled passed / after keyword / attempted | Other passed / after keyword | Filter median / p95 ms |
+|---|---|---|---|
+| Development | 30 / 30 / 36 | 0 / 170 | 1.17 / 2.09 |
+| Challenge | 23 / 29 / 36 | 4 / 147 | 1.06 / 2.38 |
+| Validation | 31 / 31 / 36 | 0 / 173 | 1.15 / 2.13 |
+
+Comparisons reuse voices and trials. These results do not measure real-speaker identification, replay resistance or end-to-end latency.
+
+Tools/compare_load.py 0.14.0-alpha.1 0.14.0-alpha.2 0.14.0-alpha.2+speaker alternates builds for five rounds. CPU ms per simulated minute and peak process footprint are medians. The last row exercises buffering with filtering enabled before enrollment, without keyword hits. It excludes template memory, user interface, microphone and OS energy costs.
+
+| Build | Steady | Sparse | Continuous | Peak MB |
+|---|---:|---:|---:|---:|
+| Alpha 1 | 0.171 | 63.745 | 639.690 | 49.76 |
+| Alpha 2 | 0.164 | 62.165 | 612.929 | 50.02 |
+| Alpha 2 with filter | 0.160 | 61.757 | 613.216 | 50.17 |
+
+# 0.14.0-alpha.1 · Local preview
+
+A 90 Hz sine wave at amplitude 0.008 was processed as 360,000 consecutive mono 10 ms frames, without waiting an hour in real time. Replaying those RMS levels through the two gates produced 0 idle keep decisions on RC.1 and 359,816 on the preview. The full preview decoder returned to a settled state, had no hit on the tone and detected a subsequent synthetic wake. Run the app executable with `--soak` and a 16 kHz mono Hey Chat WAV. The test does not measure battery life, real microphones or OS sleep.
+
+The separate detector-only CPU benchmark (median of five runs per build, ms per 60 seconds of input) was essentially unchanged. Steady noise measured 0.168 in both, sparse speech 61.403 to 61.576, and continuous speech 610.377 to 610.409. Peak process footprint was 49.78 to 49.89 MB. The polling timer now uses 1.50 s instead of 1.15 s only during unguarded quiet standby with a closed popover.
+
+Run `python3 -B Tools/room.py PATH_TO_RC_EXECUTABLE PATH_TO_ALPHA_EXECUTABLE` to synthesize the same samples once for both builds. Each build detected 9/12 positives with simulated fan noise and 11/12 in both quiet and hiss. Similar-sounding negatives still triggered, with 2/36 false hits overall in each build. The fixture does not model real music or office conversations.
+
+The local transport lab passed 15/15 comparisons for each timing, median 91.14 ms responsive and 689.36 ms compatible. It uses synthetic input and a separate AVFoundation reader. No ChatGPT connection or delivery time was measured.
+
+# 0.13.0-rc.1
+
+Local measurements on the same Apple Silicon Mac. Compare the **new** detector row in each executable. The **old** row in the tool is a raw decoder, not the previous release.
+
+| Synthetic check | 0.13.0-beta | 0.13.0-rc.1 |
+|---|---:|---:|
+| Clean matches | 36/36 | 36/36 |
+| Low background noise | 20/36 | 32/36 |
+| 3% volume | 0/36 | 24/36 |
+| Inserted 200 ms silence | 0/36 | 32/36 |
+| Negative offsets triggered | 4/108 | 0/108 |
+| Two continuous prompts | 17/18 | 18/18 |
+| Hey Chad followed by a question, false hits | 4/9 | 2/9 |
+
+The local clean median was 47 ms. Each group of 36 reuses nine utterances at four offsets. Synthetic tuning data cannot predict household error rates. A separate set used Daniel, Grandma (US) and Reed (US) at 165 and 200 wpm. The positive prompts about pronouncing schedule and practicing English improved from 11/12 to 12/12. Hey Chad still triggered 4/6 for both builds and Hey Jack triggered 0/6.
+
+Five alternating detector runs per version in Tools/compare_load.py gave beta to RC median CPU times of 0.161 to 0.163 ms (steady), 28.575 to 59.104 ms (sparse) and 565.369 to 578.383 ms (continuous) per 60 seconds of input. The optional rechecks cost CPU during speech. Peak process footprint went from 49.12 to 49.78 MB. These exclude the app UI and physical audio path.
+
+After building the app, run `sh Labs/Tap/build.sh` and `python3 Labs/Tap/timing.py --pairs 15`. Both timing modes passed 15/15 local waveform comparisons. Medians from input activity to first signal were 92.42 ms (responsive) and 712.62 ms (compatible). The lab now includes the product pilot. Prior intermittent zero frames were not reproduced in this run. It does not identify the original cause or confirm ChatGPT reception.
+
 # 0.13.0 performance beta
 
 Mac17,2 with macOS 27.3, Apple Silicon release builds. The figures below describe different stages and must not be multiplied. No timing for ChatGPT, the network or a real conversation was measured.

@@ -15,11 +15,14 @@ final class VoiceStream: @unchecked Sendable {
     // Called only on the capture queue. Move the entire hit block once,
     // including any question samples following the last detector frame.
     private var prefix: FirstTurn? = FirstTurn()
+    func discardRejectedInput() {
+        if raw == nil { prefix = FirstTurn() }
+    }
     func feed(_ pcm: UnsafeBufferPointer<Float>, hit: Bool, lookback: Int?) -> Bool {
         guard prefix != nil else { return !hit && append(pcm) }
         prefix?.append(pcm)
         guard hit else { return prefix?.stage == .standby }
-        guard let lookback, prefix?.trigger(lookback: lookback) == true,
+        guard let lookback, let safeLength = prefix?.protectedLength(lookback), prefix?.trigger(lookback: safeLength) == true,
               let clip = prefix?.take() else { return false }
         guard let queue = vcStreamNew() else { return false }
         raw = queue

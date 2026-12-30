@@ -38,7 +38,7 @@ final class Controller {
     func refreshLogin() { login = SMAppService.mainApp.status }
 
     var needsObservation: Bool {
-        if wake.mode != .off || probing { return true }
+        if permissionFlow.stage == .waiting || wake.mode != .off || probing { return true }
         switch lastTest {
         case .attempted, .partial, .detected: return true
         default: return false
@@ -55,7 +55,7 @@ final class Controller {
     }
 
     func saveMode() {
-        UserDefaults.standard.set(remember && !wake.continuous && !wake.relayEnabled ? wake.mode.rawValue : WakeMode.off.rawValue, forKey: "lastMode")
+        UserDefaults.standard.set(remember && wake.speaker == nil && !wake.continuous && !wake.relayEnabled ? wake.mode.rawValue : WakeMode.off.rawValue, forKey: "lastMode")
     }
 
     func change(_ mode: WakeMode) {
@@ -149,11 +149,7 @@ final class Controller {
             }
         }
         if snapshot != data { snapshot = data }
-        let allowed = PostingAccess.read()
-        if access != allowed {
-            probeResult = nil
-            access = allowed
-        }
+        refreshPermission()
         gate.observe(running: app != nil, panel: data.panel, input: data.input, at: now)
         if phase != gate.phase { phase = gate.phase }
         if let instant = postedAt, phase == .active {
@@ -176,12 +172,53 @@ final class Controller {
 
     var canProbe: Bool { inspectionAvailable && access.mode == .targeted && !probing }
 
-    var canRequest: Bool { access.mode == .needsTarget && inspectionAvailable }
+    var accessHelp = false
+    private(set) var permissionFlow = AccessRequest()
+    private(set) var settingsFailed = false
+    var canRequest: Bool {
+        permissionFlow.stage != .waiting && access.mode == .needsTarget && inspectionAvailable
+    }
+
+    func refreshPermission() {
+        let current = PostingAccess.read()
+        if current != access {
+            probeResult = nil
+            access = current
+            settingsFailed = false
+        }
+        if permissionFlow.stage != .idle {
+            var next = permissionFlow
+            next.observe(current.mode, at: now)
+            if next != permissionFlow { permissionFlow = next }
+        }
+    }
 
     func requestPermission() {
-        guard canRequest else { return }
+        refreshPermission()
+        guard permissionFlow.begin(at: now, mode: access.mode,
+            eligible: inspectionAvailable && target == Target.current()) else {
+            refreshRequested?()
+            return
+        }
+        settingsFailed = false
+        // Keep the system request on the user's click. Never prompt from polling.
+        NSApp.activate()
         PostingAccess.request()
-        // The system prompt can complete asynchronously. poll() rechecks access.
+        refreshRequested?()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            self?.refreshPermission()
+            self?.refreshRequested?()
+        }
+    }
+
+    func openAccessSettings() {
+        let workspace = NSWorkspace.shared
+        settingsFailed = !["com.apple.preference.security?Privacy_Accessibility",
+                           "com.apple.settings.PrivacySecurity.extension"].contains { pane in
+            guard let url = URL(string: "x-apple.systempreferences:" + pane) else { return false }
+            return workspace.open(url)
+        }
     }
 
     func confirmIdle() {

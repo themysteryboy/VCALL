@@ -1,3 +1,30 @@
+# 0.14.0-alpha.3 · Pre-release
+
+- Request ChatGPT-only access once per click. Show progress, check again after two seconds and on reopen, and offer direct Settings and Finder links if still unconfirmed. macOS decides whether to display its own prompt.
+- No automatic permission retries, new entitlements or global control fallback. Updating an ad hoc build can require a new grant even if another VCALL already shows Always.
+
+# 0.14.0-alpha.2 · Local preview
+
+- Apply a high-pass filter on sustained low-frequency backgrounds and spectral subtraction on eligible recovery attempts. Forward original samples only.
+- Add optional session-only Hey Chat speaker filtering on one built-in mic. Practice three times before using Voice. A rejected candidate cannot start the relay. It drops pre-roll and resets the decoder stream while keeping the mic and model open.
+- Include local synthetic speaker tests and a separate challenge set. The filter cannot authenticate people or prevent replay.
+
+# 0.14.0-alpha.1 · Local preview
+
+- Train timing and input level with three local Hey Chat practice hits on the built-in mic. Saving is optional. Forget the profile in Settings. The feature cannot verify who spoke.
+- Adapt the standby gate to steady fans. In detector-only recovery, estimate persistent low-frequency energy before reducing it. Lower idle polling frequency when the panel is closed and no active guard requires frequent checks.
+- Continuous Voice can retain up to 60 ms of contiguous voiced audio before the estimated start, within the existing ring. No replay on a failed connection.
+- Optional single-window restoration uses only targeted accessibility permission. It may change focus. Actual ChatGPT acceptance is pending.
+- Added native menu-bar state icons, hit feedback with reduced-motion support, and a separate application identifier for preview settings.
+
+# 0.13.0-rc.1 · Local candidate
+
+- Hey Chat can recheck a weak phrase or brief dropout locally. The recognizer keeps original audio offsets for the voice queue. Sustained speech gets a bounded second look using the same weights.
+- Balanced and Strict consider a competing Hey Chad pronunciation. Similar words still cause real calls. Start with Practice.
+- Continuous Voice now waits for a local audio callback before displaying output activity. A stalled output cannot keep renewing the relay deadline. Check Status after a failure. No automatic replay.
+- The synthetic transport lab now runs the same muted pilot as the app. See [measurements and limitations](PERFORMANCE.md).
+- The candidate is ad hoc signed, unnotarized and built for Apple Silicon. Real ChatGPT Voice and physical sleep/wake acceptance remain pending.
+
 # 0.13.0 · Performance beta
 
 - Continuous Voice now follows aggregate activity notifications. A second fresh check still gates audio. Compatibility timing restores the previous confirmation and padding if Voice misses the beginning.

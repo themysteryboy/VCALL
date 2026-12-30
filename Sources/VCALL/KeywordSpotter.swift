@@ -20,6 +20,8 @@ extension WakePhrase {
 // This object and both native handles are confined to one decoder task.
 final class KeywordSpotter {
     private(set) var onset: Int?
+    private(set) var tokenSpan: Float?
+    private let distinguishChat: Bool
     private let model: OpaquePointer
     private var stream: OpaquePointer
 
@@ -27,7 +29,11 @@ final class KeywordSpotter {
         guard let dir = Bundle.main.resourceURL?.appendingPathComponent("KWS") else { return nil }
         let paths = ["encoder.onnx","decoder.onnx","joiner.onnx","tokens.txt"].map { dir.appendingPathComponent($0).path }
         guard paths.allSatisfy(FileManager.default.isReadableFile(atPath:)) else { return nil }
-        let strings = (paths + [keywords, "cpu"]).map { strdup($0) }
+        // Give the decoder a competing final consonant for the built-in phrase.
+        // Custom phrases (including Hey Chad itself) keep their original vocabulary.
+        distinguishChat = keywords == WakePhrase.chat.tokens && sensitivity != .sensitive
+        let vocabulary = distinguishChat ? keywords + "\n▁HE Y ▁CHA D" : keywords
+        let strings = (paths + [vocabulary, "cpu"]).map { strdup($0) }
         defer { strings.forEach { free($0) } }
         guard strings.allSatisfy({ $0 != nil }) else { return nil }
         let p = strings.map { UnsafePointer($0!) }
@@ -41,7 +47,7 @@ final class KeywordSpotter {
         c.model_config.provider = p[5]
         c.model_config.num_threads = 1
         c.keywords_buf = p[4]
-        c.keywords_buf_size = Int32(keywords.utf8.count)
+        c.keywords_buf_size = Int32(vocabulary.utf8.count)
         c.max_active_paths = 4
         c.num_trailing_blanks = 2
         c.keywords_score = 2
@@ -58,6 +64,28 @@ final class KeywordSpotter {
     deinit {
         SherpaOnnxDestroyOnlineStream(stream)
         SherpaOnnxDestroyKeywordSpotter(model)
+    }
+
+    // A short second look can share the weights without resetting the live
+    // decoder or changing its timestamp base when the alternate path misses.
+    func review(_ pcm: [Float], leading: Int, trailing: [Float] = []) -> Int? {
+        guard let trial = SherpaOnnxCreateKeywordStream(model) else { return nil }
+        let live = stream
+        let previous = onset
+        let previousSpan = tokenSpan
+        var accepted = false
+        stream = trial
+        defer {
+            stream = live
+            onset = previous
+            if !accepted { tokenSpan = previousSpan }
+            SherpaOnnxDestroyOnlineStream(trial)
+        }
+        if leading > 0 { _ = accept([Float](repeating: 0, count: leading), rate: 16000) }
+        guard accept(pcm, rate: 16000) || (!trailing.isEmpty && accept(trailing, rate: 16000)),
+              let index = onset, pcm.indices.contains(index - leading) else { return nil }
+        accepted = true
+        return index - leading
     }
 
     func restart() -> Bool {
@@ -78,9 +106,12 @@ final class KeywordSpotter {
             if let result = SherpaOnnxGetKeywordResult(model, stream) {
                 defer { SherpaOnnxDestroyKeywordResult(result) }
                 if let word = result.pointee.keyword, word.pointee != 0 {
+                    if distinguishChat && !String(cString: word).hasSuffix("T") { return false }
                     let match = result.pointee
                     onset = nil
+                    tokenSpan = nil
                     if match.count > 0, let stamp = match.timestamps?.pointee {
+                        if match.count > 1, let stamps = match.timestamps { tokenSpan = stamps[Int(match.count)-1] - stamp }
                         let time = match.start_time + stamp
                         if time.isFinite, (0...86400).contains(time) { onset = Int(time * 16000) }
                     }
